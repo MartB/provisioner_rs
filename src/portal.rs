@@ -91,7 +91,7 @@ impl<'a> Portal<'a> {
                 },
                 Ok(stream) => stream,
             };
-            for event in stream.next().await {
+            while let Some(event) = stream.next().await {
                 let access_point = nm_clone.access_point(event.path).await;
                 if let Ok(access_point) = access_point {
                     if access_point.is_own {

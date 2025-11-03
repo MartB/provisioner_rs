@@ -1,6 +1,5 @@
 #![cfg_attr(feature = "external_doc", feature(external_doc))]
 #![cfg_attr(feature = "external_doc", doc(include = "../readme.md"))]
-#![feature(drain_filter)]
 
 #[macro_use]
 extern crate log;

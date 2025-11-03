@@ -4,7 +4,8 @@
 use super::CaptivePortalError;
 use crate::http_server::HttpServerStateSync;
 use hyper::header::HeaderValue;
-use hyper::{Body, Request, Response, StatusCode};
+use hyper::{body::Bytes, Request, Response, StatusCode};
+use http_body_util::Full;
 use std::path::{Path, PathBuf};
 
 #[cfg(any(feature = "includeui", not(debug_assertions)))]
@@ -38,7 +39,7 @@ unsafe fn extend_lifetime<'b>(r: R<'b>) -> R<'static> {
 impl<'a> FileWrapper {
     pub fn from_included(file: &'a include_dir::File) -> FileWrapper {
         Self {
-            path: PathBuf::from(file.path),
+            path: PathBuf::from(file.path()),
             // This is safe, because the author of the include_dir himself wrote in
             // the documentation: "A file with its contents stored in a &'static [u8]"
             contents: unsafe { extend_lifetime(R(file.contents())) }.0,
@@ -51,8 +52,8 @@ impl<'a> FileWrapper {
 
     /// The file's raw contents.
     /// This method consumes the file wrapper
-    pub fn contents(self) -> Body {
-        Body::from(self.contents)
+    pub fn contents(self) -> Full<Bytes> {
+        Full::new(Bytes::from(self.contents))
     }
 }
 
@@ -75,8 +76,8 @@ impl<'a> FileWrapper {
 
     /// The file's raw contents.
     /// This method consumes the file wrapper
-    pub fn contents(self) -> Body {
-        Body::from(self.contents)
+    pub fn contents(self) -> Full<Bytes> {
+        Full::new(Bytes::from(self.contents))
     }
 }
 
@@ -92,10 +93,10 @@ fn mime_type_from_ext(ext: &str) -> &str {
 
 pub fn serve_file(
     root: &Path,
-    mut response: Response<Body>,
-    req: &Request<Body>,
+    req: Request<impl hyper::body::Body>,
     state: &HttpServerStateSync,
-) -> Result<Response<Body>, CaptivePortalError> {
+) -> Result<Response<Full<Bytes>>, CaptivePortalError> {
+    let mut response = Response::new(Full::new(Bytes::new()));
     let path = &req.uri().path()[1..];
 
     let file = match () {
@@ -103,7 +104,7 @@ pub fn serve_file(
         () => FileWrapper::from_filesystem(root, path),
         #[cfg(any(feature = "includeui", not(debug_assertions)))]
         () => {
-            drop(root);
+            let _ = root;
             PROJECT_DIR
                 .get_file(path)
                 .and_then(|f| Some(FileWrapper::from_included(&f)))

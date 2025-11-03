@@ -21,7 +21,7 @@ pub(crate) async fn find_wifi_device(
     connection: Arc<dbus::nonblock::SyncConnection>,
     preferred_interface: &Option<String>,
 ) -> Result<FindWifiDeviceResult, CaptivePortalError> {
-    let p = nonblock::Proxy::new(NM_BUSNAME, "/", connection.clone());
+    let p = nonblock::Proxy::new(NM_BUSNAME, "/", Duration::from_secs(5), connection.clone());
     use super::generated::iwd::OrgFreedesktopDBusObjectManager;
 
     // Get all devices (if possible: by interface)

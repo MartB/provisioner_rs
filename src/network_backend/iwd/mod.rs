@@ -86,7 +86,7 @@ impl NetworkBackend {
     /// Network might be disabled or "unmanaged". This method tries to enable networking and wifi.
     pub async fn enable_networking_and_wifi(&self) -> Result<(), CaptivePortalError> {
         use generated::device::NetConnmanIwdDevice;
-        let p = nonblock::Proxy::new(NM_BUSNAME, self.wifi_device_path.clone(), self.conn.clone());
+        let p = nonblock::Proxy::new(NM_BUSNAME, self.wifi_device_path.clone(), Duration::from_secs(5), self.conn.clone());
         p.set_powered(true).await?;
         Ok(())
     }
@@ -95,7 +95,7 @@ impl NetworkBackend {
     pub async fn scan_networks(&self) -> Result<(), CaptivePortalError> {
         use generated::device::NetConnmanIwdDevice;
         use generated::device::NetConnmanIwdStation;
-        let p = nonblock::Proxy::new(NM_BUSNAME, self.wifi_device_path.clone(), self.conn.clone());
+        let p = nonblock::Proxy::new(NM_BUSNAME, self.wifi_device_path.clone(), Duration::from_secs(5), self.conn.clone());
         if p.mode().await? != "station" {
             return Err(CaptivePortalError::NotInStationMode);
         }
@@ -118,7 +118,7 @@ impl NetworkBackend {
     pub async fn state(&self) -> Result<NetworkManagerState, CaptivePortalError> {
         use generated::device::NetConnmanIwdDevice;
         use generated::device::NetConnmanIwdStation;
-        let p = nonblock::Proxy::new(NM_BUSNAME, self.wifi_device_path.clone(), self.conn.clone());
+        let p = nonblock::Proxy::new(NM_BUSNAME, self.wifi_device_path.clone(), Duration::from_secs(5), self.conn.clone());
         if p.mode().await? != "station" {
             return Err(CaptivePortalError::NotInStationMode);
         }
@@ -128,7 +128,7 @@ impl NetworkBackend {
 
     /// Enables auto connect. This enumerates all known connections and sets auto connect to true.
     pub async fn try_auto_connect(&self, timeout: std::time::Duration) -> Result<bool, CaptivePortalError> {
-        let p = nonblock::Proxy::new(NM_BUSNAME, "/", self.conn.clone());
+        let p = nonblock::Proxy::new(NM_BUSNAME, "/", Duration::from_secs(5), self.conn.clone());
         use generated::iwd::OrgFreedesktopDBusObjectManager;
 
         // Get all devices (if possible: by interface)
@@ -218,7 +218,7 @@ impl NetworkBackend {
     pub async fn deactivate_hotspots(&self) -> Result<(), CaptivePortalError> {
         use generated::device::NetConnmanIwdDevice;
         use generated::device::NetConnmanIwdStation;
-        let p = nonblock::Proxy::new(NM_BUSNAME, self.wifi_device_path.clone(), self.conn.clone());
+        let p = nonblock::Proxy::new(NM_BUSNAME, self.wifi_device_path.clone(), Duration::from_secs(5), self.conn.clone());
         if p.mode().await? != "station" {
             p.set_mode("station".into()).await?;
         }
@@ -234,7 +234,7 @@ impl NetworkBackend {
     ) -> Result<ActiveConnection, CaptivePortalError> {
         use generated::device::NetConnmanIwdAccessPoint;
         use generated::device::NetConnmanIwdDevice;
-        let p = nonblock::Proxy::new(NM_BUSNAME, self.wifi_device_path.clone(), self.conn.clone());
+        let p = nonblock::Proxy::new(NM_BUSNAME, self.wifi_device_path.clone(), Duration::from_secs(5), self.conn.clone());
         if p.mode().await? != "ap" {
             p.set_mode("ap".into()).await?;
         }

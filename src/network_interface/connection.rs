@@ -4,9 +4,10 @@ use dbus::nonblock::{Connection, LocalConnection, Process, SyncConnection};
 use dbus::Error;
 
 use std::sync::Arc;
-use std::{future, pin, task};
+use std::{future::Future, pin::Pin, task::{Context, Poll}};
 
-use tokio::io::Registration;
+use tokio::io::unix::AsyncFd;
+use std::os::unix::io::RawFd;
 use crate::CaptivePortalError;
 
 /// The I/O Resource should be spawned onto a Tokio compatible reactor.
@@ -16,40 +17,55 @@ use crate::CaptivePortalError;
 /// contact with the D-Bus server.
 pub struct IOResource<C> {
     connection: Arc<C>,
-    registration: Registration,
+    async_fd: AsyncFd<RawFd>,
 }
 
-impl<C: AsRef<Channel> + Process> IOResource<C> {
-    fn poll_internal(&self, ctx: &mut task::Context<'_>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let c: &Channel = (*self.connection).as_ref();
-
-        c.read_write(Some(Default::default()))
-            .map_err(|_| Error::new_failed("Read/write failed"))?;
-        self.connection.process_all();
-
-        let w = c.watch();
-        let r = &self.registration;
-        r.take_read_ready()?;
-        r.take_write_ready()?;
-
-        if w.read {
-            let _ = r.poll_read_ready(ctx)?;
-        };
-        if w.write {
-            let _ = r.poll_write_ready(ctx)?;
-        };
-
-        Ok(())
-    }
-}
-
-impl<C: AsRef<Channel> + Process> future::Future for IOResource<C> {
+impl<C: AsRef<Channel> + Process> Future for IOResource<C> {
     type Output = Box<dyn std::error::Error + Send + Sync>;
-    fn poll(self: pin::Pin<&mut Self>, ctx: &mut task::Context<'_>) -> task::Poll<Self::Output> {
-        match self.poll_internal(ctx) {
-            Ok(_) => task::Poll::Pending,
-            Err(e) => task::Poll::Ready(e),
+    
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        let c: &Channel = (*this.connection).as_ref();
+        
+        // Process read/write
+        if let Err(_) = c.read_write(Some(Default::default())) {
+            return Poll::Ready(Box::new(Error::new_failed("Read/write failed")));
         }
+        this.connection.process_all();
+        
+        let w = c.watch();
+        let mut ready = false;
+        
+        // Check read readiness
+        if w.read {
+            match this.async_fd.poll_read_ready(cx) {
+                Poll::Ready(Ok(mut guard)) => {
+                    guard.clear_ready();
+                    ready = true;
+                }
+                Poll::Ready(Err(e)) => return Poll::Ready(Box::new(e)),
+                Poll::Pending => {}
+            }
+        }
+        
+        // Check write readiness
+        if w.write {
+            match this.async_fd.poll_write_ready(cx) {
+                Poll::Ready(Ok(mut guard)) => {
+                    guard.clear_ready();
+                    ready = true;
+                }
+                Poll::Ready(Err(e)) => return Poll::Ready(Box::new(e)),
+                Poll::Pending => {}
+            }
+        }
+        
+        // If we processed something, wake up to check again
+        if ready {
+            cx.waker().wake_by_ref();
+        }
+        
+        Poll::Pending
     }
 }
 
@@ -62,7 +78,7 @@ pub fn new<C: From<Channel>>(b: BusType) -> Result<(IOResource<C>, Arc<C>), Capt
     let conn = Arc::new(C::from(channel));
     let res = IOResource {
         connection: conn.clone(),
-        registration: Registration::new(&mio::unix::EventedFd(&w.fd))?,
+        async_fd: AsyncFd::new(w.fd)?,
     };
     Ok((res, conn))
 }
@@ -70,30 +86,54 @@ pub fn new<C: From<Channel>>(b: BusType) -> Result<(IOResource<C>, Arc<C>), Capt
 pub fn new_session_local() -> Result<(IOResource<LocalConnection>, Arc<LocalConnection>), CaptivePortalError> {
     new(BusType::Session)
 }
+
 pub fn new_system_local() -> Result<(IOResource<LocalConnection>, Arc<LocalConnection>), CaptivePortalError> {
     new(BusType::System)
 }
+
 pub fn new_session_sync() -> Result<(IOResource<SyncConnection>, Arc<SyncConnection>), CaptivePortalError> {
     new(BusType::Session)
 }
+
 pub fn new_system_sync() -> Result<(IOResource<SyncConnection>, Arc<SyncConnection>), CaptivePortalError> {
     new(BusType::System)
 }
+
 pub fn new_session() -> Result<(IOResource<Connection>, Arc<Connection>), CaptivePortalError> {
     new(BusType::Session)
 }
+
 pub fn new_system() -> Result<(IOResource<Connection>, Arc<Connection>), CaptivePortalError> {
     new(BusType::System)
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn method_call() {
-    let (res, conn) = new_session_local().unwrap();
-    tokio::task::spawn_local(async move {
-        panic!(res.await);
-    }).await.unwrap();
-    let proxy = dbus::nonblock::Proxy::new("org.freedesktop.DBus", "/", conn);
-    let (has_owner,): (bool,) = proxy.method_call("org.freedesktop.DBus", "NameHasOwner", ("dummy.name.without.owner",)).await.unwrap();
+    use std::time::Duration;
+    
+    let local = tokio::task::LocalSet::new();
+    local.run_until(async move {
+        let (res, conn) = new_session_local().unwrap();
+        tokio::task::spawn_local(async move {
+            // The IOResource future's Output *is* the error, not a Result.
+            // If this future ever completes, it's because an error occurred.
+            let err = res.await;
+            // Use panic! for test failures
+            panic!("IOResource future failed: {:?}", err);
+        });
+        
+        let proxy = dbus::nonblock::Proxy::new(
+            "org.freedesktop.DBus",
+            "/",
+            Duration::from_secs(5),
+            conn
+        );
+        
+        let (has_owner,): (bool,) = proxy
+            .method_call("org.freedesktop.DBus", "NameHasOwner", ("dummy.name.without.owner",))
+            .await
+            .unwrap();
 
-    assert_eq!(has_owner, false);
+        assert_eq!(has_owner, false);
+    }).await; // .await the future returned by run_until
 }

@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use dbus::arg::{RefArg, Variant};
 use dbus::{nonblock, nonblock::SyncConnection};
+use std::time::Duration;
 
 const NM_WEP_KEY_TYPE_PASSPHRASE: u8 = 2;
 
@@ -256,11 +257,11 @@ pub(crate) async fn get_connection_settings(
 ) -> Result<Option<WiFiConnectionSettings>, CaptivePortalError> {
     // The api consumer might hand us an active connection instead of a regular one. If so, determine the connection path
     // and overwrite the proxy.
-    let mut p = nonblock::Proxy::new(NM_BUSNAME, connection_path.clone(), conn.clone());
+    let mut p = nonblock::Proxy::new(NM_BUSNAME, connection_path.clone(), Duration::from_secs(5), conn.clone());
     if connection_path.clone().to_string().contains("ActiveConnection") {
         use super::generated::connection_active::ConnectionActive;
         let path = p.connection().await?;
-        p = nonblock::Proxy::new(NM_BUSNAME, path, conn.clone());
+        p = nonblock::Proxy::new(NM_BUSNAME, path, Duration::from_secs(5), conn.clone());
     };
 
     use super::generated::connection_nm::Connection;

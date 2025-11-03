@@ -22,7 +22,7 @@ pub enum CaptivePortalError {
     DBus(String, String),
     /// IO Error with context
     IO(std::io::Error, &'static str),
-    Hyper(hyper::error::Error),
+    Hyper(hyper::Error),
     RecvError(std::sync::mpsc::RecvError),
     IwdError(&'static str),
 
@@ -44,8 +44,8 @@ impl std::convert::From<std::convert::Infallible> for CaptivePortalError {
     }
 }
 
-impl std::convert::From<hyper::error::Error> for CaptivePortalError {
-    fn from(error: hyper::error::Error) -> Self {
+impl std::convert::From<hyper::Error> for CaptivePortalError {
+    fn from(error: hyper::Error) -> Self {
         CaptivePortalError::Hyper(error)
     }
 }

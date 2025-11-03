@@ -40,7 +40,8 @@ impl NetworkBackend {
     pub async fn print_connection_changes(&self) -> Result<(), CaptivePortalError> {
         use super::generated::device::NetConnmanIwdStation;
 
-        let p = nonblock::Proxy::new(NM_BUSNAME, self.wifi_device_path.clone(), self.conn.clone());
+        let timeout = Duration::from_secs(5); // fixme choose an appropriate timeout
+        let p = nonblock::Proxy::new(NM_BUSNAME, self.wifi_device_path.clone(), timeout, self.conn.clone());
         let conn_network: Path = p.connected_network().await?;
         info!("Connection network: {}", conn_network.to_string());
 

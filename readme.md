@@ -194,7 +194,7 @@ the command line option will take higher precedence.
 * DNS: Inspired by https://github.com/EmilHernvall/dnsguide/blob/master/samples/sample4.rs (Emil Hernvall). 
   The implemented version in this crate is rewritten. The Query, Record, Header and Packet
   data structures are similar. 
-* Dbus-rs: A great crate for interfacing DBus. 
+* dbus: A great crate for interfacing DBus. 
 
 
 ## Development, Get Involved

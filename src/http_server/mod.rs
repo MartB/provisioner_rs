@@ -7,18 +7,22 @@
 //! of the network manager module.
 
 use hyper::header::HeaderValue;
-use hyper::server::conn::AddrStream;
-use hyper::service::{make_service_fn, service_fn};
-use hyper::{Body, body::HttpBody, Method, Request, Response, Server, StatusCode};
+use hyper::service::service_fn;
+use hyper::{body::Bytes, Method, Request, Response, StatusCode};
+use hyper::body::Incoming;
+use http_body_util::{BodyExt, Full, combinators::BoxBody};
+use hyper_util::rt::TokioIo;
+use hyper_util::server::conn::auto::Builder;
+use tokio::net::TcpListener;
 use std::net::{SocketAddr, SocketAddrV4};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::path::PathBuf;
 use std::time::Duration;
 use serde::Deserialize;
+use tokio::time::sleep;
 
 use futures_util::future::Either;
 use futures_util::future::try_select;
-use tokio::time::delay_for;
 
 use super::errors::CaptivePortalError;
 use super::network_backend::NetworkBackend;
@@ -84,10 +88,14 @@ pub async fn user_requests_wifi_list_refresh(state: HttpServerStateSync) -> Stat
 async fn http_router(
     state: HttpServerStateSync,
     ui_path: PathBuf,
-    req: Request<Body>,
+    req: Request<Incoming>,
     src: SocketAddr,
-) -> Result<Response<Body>, CaptivePortalError> {
-    let mut response = Response::new(Body::empty());
+) -> Result<Response<BoxBody<Bytes, std::io::Error>>, CaptivePortalError> {
+    let mut response = Response::new(
+        Full::new(Bytes::new())
+            .map_err(|never| match never {})
+            .boxed()
+    );
 
     if req.method() == Method::GET {
         if req.uri().path() == "/networks" {
@@ -97,28 +105,32 @@ async fn http_router(
             response
                 .headers_mut()
                 .append("content-type", HeaderValue::from_static("application/json"));
-            *response.body_mut() = Body::from(data);
+            *response.body_mut() = Full::new(Bytes::from(data))
+                .map_err(|never| match never {})
+                .boxed();
             return Ok(response);
         } else if req.uri().path() == "/events" {
             let mut state = state.lock().expect("http state mutex lock");
             let result = sse::create_stream(&mut state.sse, src.ip());
-            return Ok(result);
+            // Convert the SSE response to use BoxBody
+            let (parts, body) = result.into_parts();
+            let boxed_body = body.map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "SSE error")).boxed();
+            return Ok(Response::from_parts(parts, boxed_body));
         } else if req.uri().path() == "/refresh" {
             *response.status_mut() = user_requests_wifi_list_refresh(state.clone()).await;
             return Ok(response);
         }
 
-        return file_serve::serve_file(&ui_path, response, &req, &state);
+        let file_response = file_serve::serve_file(&ui_path, req, &state)?;
+        let (parts, body) = file_response.into_parts();
+        let boxed_body = body.map_err(|never| match never {}).boxed();
+        return Ok(Response::from_parts(parts, boxed_body));
     }
     if req.method() == Method::POST && req.uri().path() == "/connect" {
         // Body is a stream of chunks of bytes.
-        let mut body = req.into_body();
-        let mut output = Vec::new();
-
-        while let Some(data_result) = body.data().await {
-            let bytes = data_result?;
-            output.extend(&bytes[..]);
-        }
+        let body = req.into_body();
+        let collected = body.collect().await?;
+        let output = collected.to_bytes();
 
         let parsed: WifiConnectionRequest = serde_json::from_slice(&output[..])?;
         let mut state = state.lock().expect("http state mutex lock");
@@ -196,19 +208,8 @@ impl HttpServer {
         // We need a cloned state for each future in this method
         let state_for_ping = state.clone();
 
-        let make_service = make_service_fn(move |socket: &AddrStream| {
-            let remote_addr = socket.remote_addr();
-            // There is a future constructed in this future. Time to clone again.
-            let state = state.clone();
-            let ui_path = ui_path.clone();
-            async move {
-                let fun = service_fn(move |req| http_router(state.clone(), ui_path.clone(), req, remote_addr));
-                Ok::<_, hyper::Error>(fun)
-            }
-        });
-
-        // Construct server and bind it
-        let server = Server::bind(&SocketAddr::V4(server_addr.clone())).serve(make_service);
+        // Bind the listener
+        let listener = TcpListener::bind(SocketAddr::V4(server_addr.clone())).await?;
 
         // A graceful shutdown state: This only contains the wifi connection request, if any.
         type GracefulShutdownRequestState = Option<WifiConnectionRequest>;
@@ -226,7 +227,7 @@ impl HttpServer {
             // Endless loop to send ping events ...
             loop {
                 // ... every 2 seconds
-                let sleep = delay_for(Duration::from_secs(2));
+                let sleep = sleep(Duration::from_secs(2));
                 pin_mut!(sleep);
                 // If the exit handler is called or dropped however, quit the loop
                 let r = futures_util::future::select(sleep, &mut keep_alive_exit_handler).await;
@@ -243,42 +244,68 @@ impl HttpServer {
             sse::close_all(&mut state.sse);
         });
 
-        let graceful = server.with_graceful_shutdown(async move {
-            // We either shutdown when the exit_handler got called OR when we received a connection
-            // request by the user.
-            let r = try_select(exit_handler, connection_receiver).await;
+        // Spawn the server task
+        let server_task = tokio::spawn(async move {
+            loop {
+                let (stream, remote_addr) = match listener.accept().await {
+                    Ok(x) => x,
+                    Err(e) => {
+                        error!("Failed to accept connection: {}", e);
+                        continue;
+                    }
+                };
 
-            match r {
-                Err(_) => {
-                    // The http exit handler has been dropped. Time to leave this future.
-                    return;
-                },
-                Ok(r) => {
-                    // select/try_select return an Either. If it's the right side of the Either (received connection),
-                    // we extract that connection and assign it to the GracefulShutdownState.
-                    // That object is a thread safe requested-connection wrapper and our way of communicating
-                    // a state out of this future.
-                    match r {
-                        Either::Right((f, _receiver)) => {
-                            let mut shutdown_state = graceful_shutdown_state_clone
-                                .lock()
-                                .expect("Mutex lock for http server state on graceful shutdown");
-                            *shutdown_state = f;
-                            info!("Received connect state {:?}", *shutdown_state);
-                        },
-                        // The http exit handler has been been activated. Time to leave this future.
-                        _ => (),
-                    };
-                },
+                let state = state.clone();
+                let ui_path = ui_path.clone();
+
+                tokio::spawn(async move {
+                    let io = TokioIo::new(stream);
+                    let service = service_fn(move |req| {
+                        http_router(state.clone(), ui_path.clone(), req, remote_addr)
+                    });
+
+                    if let Err(err) = Builder::new(hyper_util::rt::TokioExecutor::new())
+                        .serve_connection(io, service)
+                        .await
+                    {
+                        error!("Error serving connection: {:?}", err);
+                    }
+                });
             }
-
-            // Stop server-send-events keep alive and refresh request future
-            let _ = keep_alive_exit.send(());
-            ()
         });
 
-        info!("Started http server on {}", &server_addr);
-        graceful.await?;
+        // Wait for graceful shutdown signal
+        let r = try_select(exit_handler, connection_receiver).await;
+
+        match r {
+            Err(_) => {
+                // The http exit handler has been dropped. Time to leave this future.
+            },
+            Ok(r) => {
+                // select/try_select return an Either. If it's the right side of the Either (received connection),
+                // we extract that connection and assign it to the GracefulShutdownState.
+                // That object is a thread safe requested-connection wrapper and our way of communicating
+                // a state out of this future.
+                match r {
+                    Either::Right((f, _receiver)) => {
+                        let mut shutdown_state = graceful_shutdown_state_clone
+                            .lock()
+                            .expect("Mutex lock for http server state on graceful shutdown");
+                        *shutdown_state = f;
+                        info!("Received connect state {:?}", *shutdown_state);
+                    },
+                    // The http exit handler has been been activated. Time to leave this future.
+                    _ => (),
+                };
+            },
+        }
+
+        // Stop server-send-events keep alive and refresh request future
+        let _ = keep_alive_exit.send(());
+
+        // Abort the server task
+        server_task.abort();
+
         info!("Stopped http server on {}", &server_addr);
 
         // Extract the graceful shutdown state
@@ -302,7 +329,7 @@ pub async fn update_network(http_state: HttpServerStateSync, event: WifiConnecti
                     let dest = connections
                         .get_mut(pos)
                         .expect("update_network: Vector access on connections");
-                    mem::replace(dest, event.access_point.clone());
+                    let _ = mem::replace(dest, event.access_point.clone());
                 },
                 WifiConnectionEventType::Removed => {
                     connections.remove(pos);

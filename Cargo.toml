@@ -11,36 +11,35 @@ categories = ["api-bindings", "network-programming", "os::unix-apis"]
 license = "Apache-2.0"
 edition = "2018"
 
-[workspace]
-members=["dbus-rs-2019-11-21"]
-
 [dependencies]
 # General
-serde = { version = "1.0.103", features = ["derive"] }
-serde_json = "1.0.44"
-serde_derive = "1.0.103"
-log = "0.4.8"
-env_logger = "0.7.1"
-nix = "0.16.0"
-structopt = "0.3.5"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+serde_derive = "1.0.228"
+log = "0.4.28"
+env_logger = "0.11.8"
+nix = "0.30.1"
+structopt = "0.3.26"
 
-futures-core = "0.3.1"
-futures-util = "0.3.1"
-futures-channel = "0.3.1"
-tokio = { version = "0.2.4", features = ["sync","net","signal","time","io-driver","rt-core","rt-util","macros"] }
-pin-project = "0.4.6"
-pin-utils = "0.1.0-alpha.4"
+futures-core = "0.3.31"
+futures-util = "0.3.31"
+futures-channel = "0.3.31"
+tokio = { version = "1.48.0", features = ["full"] }
+pin-project = "1.1.10"
+pin-utils = "0.1.0"
 
 # Network manager
-#dbus = "^0.8"
-dbus = { version="19.11.21", package = "dbus_copy", path="./dbus-rs-2019-11-21" }
-mio = "0.6.21"
-enumflags2 = "0.6.2"
+dbus = {version = "0.9.9", features = ["vendored", "futures"]}
+mio = "1.1.0"
+enumflags2 = "0.7.12"
 
 # Web server
-hyper = "0.13.0"
-include_dir = { version = "0.4.1", optional = true }
-bytes = "0.5.2"
+hyper = {version = "1.7.0", features = ["server"]}
+http-body-util = "0.1"
+hyper-util = { version = "0.1", features = ["full"] }
+include_dir = { version = "0.7.4", optional = true }
+tokio-stream = "0.1"
+bytes = "1.10.1"
 
 # Render the readme file on doc.rs
 [package.metadata.docs.rs]
@@ -52,6 +51,7 @@ includeui = ["include_dir"]
 networkmanager = []
 iwd = []
 connman = []
+external_doc = []
 
 [profile.release]
 lto = true
@@ -62,4 +62,8 @@ is-it-maintained-issue-resolution = { repository = "openhab-nodes/wifi-captive-r
 maintenance = { status = "actively-developed" }
 
 [dev-dependencies]
-tempfile = "3.1.0"
+tempfile = "3.23.0"
+
+[lints.rust]
+unexpected_cfgs = {level="warn", check-cfg=['cfg(tests)']}
+unused = "allow"

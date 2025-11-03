@@ -12,6 +12,7 @@ use crate::network_interface::{ConnectionState, NetworkManagerState};
 use crate::CaptivePortalError;
 use dbus::message::SignalArgs;
 use dbus::nonblock;
+use std::time::Duration;
 
 impl From<u32> for NetworkManagerState {
     fn from(state: u32) -> Self {
@@ -142,7 +143,7 @@ impl NetworkBackend {
         timeout_value: std::time::Duration,
         negate: bool,
     ) -> Result<ConnectionState, CaptivePortalError> {
-        let p = nonblock::Proxy::new(NM_BUSNAME, path, self.conn.clone());
+        let p = nonblock::Proxy::new(NM_BUSNAME, path, Duration::from_secs(5), self.conn.clone());
 
         use super::connection_active::ConnectionActive;
         let state: ConnectionState = p.state().await?.into();
@@ -170,7 +171,7 @@ impl NetworkBackend {
 
     pub async fn enable_auto_connect(&self) {
         use super::device::Device;
-        let p = nonblock::Proxy::new(NM_BUSNAME, &self.wifi_device_path, self.conn.clone());
+        let p = nonblock::Proxy::new(NM_BUSNAME, &self.wifi_device_path, Duration::from_secs(5), self.conn.clone());
         if let Err(e) = p.set_autoconnect(true).await {
             warn!("Failed to enable autoconnect for {}: {}", self.interface_name, e);
         }

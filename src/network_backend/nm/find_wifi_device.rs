@@ -5,6 +5,7 @@ use super::{NM_BUSNAME, NM_PATH};
 use crate::CaptivePortalError;
 use dbus::nonblock;
 use std::sync::Arc;
+use std::time::Duration;
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum DeviceType {
@@ -41,13 +42,13 @@ pub(crate) async fn find_wifi_device(
     connection: Arc<dbus::nonblock::SyncConnection>,
     preferred_interface: &Option<String>,
 ) -> Result<FindWifiDeviceResult, CaptivePortalError> {
-    let p = nonblock::Proxy::new(NM_BUSNAME, NM_PATH, connection.clone());
+    let p = nonblock::Proxy::new(NM_BUSNAME, NM_PATH, Duration::from_secs(5), connection.clone());
 
     // Get all devices (if possible: by interface)
     use super::generated::networkmanager::NetworkManager;
     if let Some(interface_name) = preferred_interface {
         let device_path = p.get_device_by_ip_iface(&interface_name).await?;
-        let device_data = nonblock::Proxy::new(NM_BUSNAME, &device_path, connection.clone());
+        let device_data = nonblock::Proxy::new(NM_BUSNAME, &device_path, Duration::from_secs(5), connection.clone());
         use super::generated::device::Device;
         let device_type = device_data.device_type().await?;
         if device_type == DeviceType::WiFi as u32 {
@@ -65,7 +66,7 @@ pub(crate) async fn find_wifi_device(
     // Filter by type; only wifi devices; take first
     let device_paths = p.get_all_devices().await?;
     for device_path in device_paths {
-        let device_data = nonblock::Proxy::new(NM_BUSNAME, &device_path, connection.clone());
+        let device_data = nonblock::Proxy::new(NM_BUSNAME, &device_path, Duration::from_secs(5), connection.clone());
         use super::generated::device::Device;
         let dtype = device_data.device_type().await?;
         if dtype == DeviceType::WiFi as u32 {

@@ -7,6 +7,7 @@ use super::wifi_settings::{self, VariantMap, WiFiConnectionSettings};
 use crate::network_backend::{NetworkBackend, IN_MEMORY_ONLY, NM_BUSNAME, NM_PATH, NM_SETTINGS_PATH};
 use crate::network_interface::{AccessPointCredentials, SSID};
 use crate::CaptivePortalError;
+use std::time::Duration;
 
 impl NetworkBackend {
     /// Returns the dbus network manager api connection path and old connection settings as tuple.
@@ -16,7 +17,7 @@ impl NetworkBackend {
     ) -> Result<Option<(dbus::Path<'_>, WiFiConnectionSettings)>, CaptivePortalError> {
         let connections = {
             use super::generated::connections::Settings;
-            let p = nonblock::Proxy::new(NM_BUSNAME, NM_SETTINGS_PATH, self.conn.clone());
+            let p = nonblock::Proxy::new(NM_BUSNAME, NM_SETTINGS_PATH, Duration::from_secs(5), self.conn.clone());
             p.connections().await?
         };
         for connection_path in connections {
@@ -38,7 +39,7 @@ impl NetworkBackend {
     ) -> Result<Option<(dbus::Path<'_>, WiFiConnectionSettings)>, CaptivePortalError> {
         let connections = {
             use super::generated::connections::Settings;
-            let p = nonblock::Proxy::new(NM_BUSNAME, NM_SETTINGS_PATH, self.conn.clone());
+            let p = nonblock::Proxy::new(NM_BUSNAME, NM_SETTINGS_PATH, Duration::from_secs(5), self.conn.clone());
             p.connections().await?
         };
         for connection_path in connections {
@@ -62,11 +63,11 @@ impl NetworkBackend {
         credentials: AccessPointCredentials,
     ) -> Result<(dbus::Path<'a>, dbus::Path<'_>), CaptivePortalError> {
         use super::generated::connection_nm::Connection;
-        let p = nonblock::Proxy::new(NM_BUSNAME, connection_path.clone(), self.conn.clone());
+        let p = nonblock::Proxy::new(NM_BUSNAME, connection_path.clone(), Duration::from_secs(5), self.conn.clone());
         let settings = wifi_settings::make_arguments_for_ap::<&'static str>(ssid, credentials, Some(old_connection))?;
         p.update2(settings, IN_MEMORY_ONLY, VariantMap::new()).await?;
         // Activate connection
-        let p = nonblock::Proxy::new(NM_BUSNAME, NM_PATH, self.conn.clone());
+        let p = nonblock::Proxy::new(NM_BUSNAME, NM_PATH, Duration::from_secs(5), self.conn.clone());
         use super::generated::networkmanager::NetworkManager;
         let active_path = p
             .activate_connection(connection_path.clone(), self.wifi_device_path.clone(), "/".into())

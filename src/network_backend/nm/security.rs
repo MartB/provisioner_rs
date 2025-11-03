@@ -5,13 +5,15 @@
 use super::NM_BUSNAME;
 use dbus::nonblock;
 use dbus::nonblock::SyncConnection;
-use enumflags2::BitFlags;
 //use serde::{Deserialize, Serialize};
 use crate::Security;
 use std::sync::Arc;
+use std::time::Duration;
+use enumflags2::{bitflags};
 
+#[bitflags]
 #[allow(non_camel_case_types)]
-#[derive(BitFlags, Copy, Clone)]
+#[derive(Copy, Clone)]
 #[repr(u32)]
 pub(crate) enum NM80211ApFlags {
     // access point has no special capabilities
@@ -26,8 +28,9 @@ pub(crate) enum NM80211ApFlags {
     AP_FLAGS_WPS_PIN = 0x0000_0008,
 }
 
+#[bitflags]
 #[allow(non_camel_case_types)]
-#[derive(BitFlags, Copy, Clone)]
+#[derive(Copy, Clone)]
 #[repr(u32)]
 pub(crate) enum NM80211ApSecurityFlags {
     // the access point has no special security requirements
@@ -60,14 +63,18 @@ pub(crate) async fn get_access_point_security(
     conn: Arc<SyncConnection>,
     ap_path: &dbus::Path<'_>,
 ) -> Result<Security, super::CaptivePortalError> {
-    let access_point_data = nonblock::Proxy::new(NM_BUSNAME, ap_path, conn.clone());
+    let access_point_data = nonblock::Proxy::new(NM_BUSNAME, ap_path, Duration::from_secs(5), conn.clone());
     use super::access_point::AccessPoint;
-    let flags: BitFlags<NM80211ApFlags> =
-        BitFlags::from_bits(access_point_data.flags().await?).unwrap_or(BitFlags::empty());
-    let wpa_flags: BitFlags<NM80211ApSecurityFlags> =
-        BitFlags::from_bits(access_point_data.wpa_flags().await?).unwrap_or(BitFlags::empty());
-    let rsn_flags: BitFlags<NM80211ApSecurityFlags> =
-        BitFlags::from_bits(access_point_data.rsn_flags().await?).unwrap_or(BitFlags::empty());
+    use enumflags2::BitFlags; // whichever crate provides your BitFlags
+
+    let flags = BitFlags::from_bits(access_point_data.flags().await?)
+        .unwrap_or(BitFlags::empty());
+
+    let wpa_flags = BitFlags::from_bits(access_point_data.wpa_flags().await?)
+        .unwrap_or(BitFlags::empty());
+
+    let rsn_flags = BitFlags::from_bits(access_point_data.rsn_flags().await?)
+        .unwrap_or(BitFlags::empty());
 
     if wpa_flags.contains(NM80211ApSecurityFlags::AP_SEC_KEY_MGMT_802_1X)
         || rsn_flags.contains(NM80211ApSecurityFlags::AP_SEC_KEY_MGMT_802_1X)

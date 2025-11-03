@@ -144,7 +144,7 @@ impl DHCPServer {
     fn for_this_server(&self, packet: &Packet) -> bool {
         match packet.option(options::SERVER_IDENTIFIER) {
             None => false,
-            Some(x) => (x == &self.server_ip_octets),
+            Some(x) => x == &self.server_ip_octets,
         }
     }
 
@@ -328,7 +328,7 @@ fn lease_options<'a>(router_ip: &'a [u8; 4], dns_ips: &'a [u8; 8], options: &[u8
     vec
 }
 
-fn nak_options(message: &[u8]) -> Vec<DhcpOption> {
+fn nak_options(message: &'_ [u8]) -> Vec<DhcpOption<'_>> {
     vec![options::DhcpOption {
         code: options::MESSAGE,
         data: message,
@@ -398,7 +398,7 @@ mod tests {
     use pin_utils::pin_mut;
     use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
     use std::time::Duration;
-    use tokio::time::delay_for;
+    use tokio::time::sleep;
     use tokio::net::UdpSocket;
 
     fn new_dhcp_discover(request_ip: [u8; 4]) -> Vec<u8> {
@@ -487,7 +487,7 @@ mod tests {
         request_ip: [u8; 4],
         server_addr: SocketAddrV4,
     ) -> Result<Packet<'a>, CaptivePortalError> {
-        let mut socket = UdpSocket::bind(("0.0.0.0", 0)).await?;
+        let socket = UdpSocket::bind(("0.0.0.0", 0)).await?;
 
         // DHCP offer
         let packet = new_dhcp_discover(request_ip);
@@ -539,7 +539,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_domain() {
-        let timeout = delay_for(Duration::from_secs(2));
+        let timeout = sleep(Duration::from_secs(2));
         pin_mut!(timeout);
         let test = test_domain_async();
         pin_mut!(test);

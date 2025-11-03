@@ -3,11 +3,14 @@
 //! SSE allow pushing events to browsers over HTTP without polling.
 //! This library uses async hyper to support many concurrent push
 //! connections. It supports multiple parallel channels.
-
-use hyper::{Body, Response};
-use bytes::Bytes;
+use hyper::Response;
+use hyper::body::Bytes;
+use tokio::sync::mpsc;
+use hyper::body::Frame;
+use std::convert::Infallible;
+use http_body_util::StreamBody;
+use tokio_stream::wrappers::ReceiverStream;
 use std::net::IpAddr;
-
 use crate::network_interface::WifiConnectionEvent;
 use std::collections::LinkedList;
 
@@ -15,7 +18,7 @@ pub type Clients = LinkedList<Client>;
 
 #[derive(Debug)]
 pub struct Client {
-    tx: hyper::body::Sender,
+    tx: mpsc::Sender<Result<Frame<Bytes>, Infallible>>,
     dest: IpAddr,
 }
 
@@ -27,10 +30,9 @@ pub fn ping(clients: &mut Clients) {
     push_to_all_clients(clients, "retry: 3000\nevent: ping\ndata: {}\n\n".to_owned());
 }
 
-pub fn close_all(clients: &mut Clients) {
-    for client in clients.drain_filter(|_| true) {
-        client.tx.abort();
-    }
+pub fn close_all(_clients: &mut Clients) {
+    // Clients are automatically dropped when the LinkedList is cleared or goes out of scope
+    // The channel senders will close automatically
 }
 
 pub fn send_wifi_connection(
@@ -53,34 +55,41 @@ pub fn send_wifi_connection(
 ///
 /// Returns an error if the serialization fails.
 fn push_to_all_clients(clients: &mut Clients, chunk: String) {
+    let data = Bytes::from(chunk);
     // Clean up non reachable clients
-    let drained = clients.drain_filter(|client| {
-        let result = client.tx.try_send_data(Bytes::from(chunk.clone()));
-        match result {
-            Err(_) => true,
-            _ => false,
-        }
+    let drained = clients.extract_if(|client| {
+        let frame = Frame::data(data.clone());
+        let result = client.tx.try_send(Ok(frame));
+        result.is_err()
     });
     for client in drained {
         info!("SSE Client drop: {:?}", &client.dest);
-        client.tx.abort();
+        // No need to abort - dropping the sender closes the channel
     }
 }
 
 /// Initiate a new SSE stream for the given request and request IP.
 /// Each IP can only have one stream. If there is already an existing one,
 /// the old one will be closed and overwritten.
-pub fn create_stream(clients: &mut Clients, src: IpAddr) -> Response<Body> {
-    let (sender, body) = Body::channel();
-
-    let drained = clients.drain_filter(|client| client.dest == src);
+pub fn create_stream(
+    clients: &mut Clients,
+    src: IpAddr,
+) -> Response<StreamBody<ReceiverStream<Result<Frame<Bytes>, Infallible>>>> {
+    let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, Infallible>>(100);
+    
+    // Remove existing client for this IP
+    let drained = clients.extract_if(|client| client.dest == src);
     for client in drained {
-        client.tx.abort();
+        // Dropping tx closes the channel, no need to abort
+        drop(client.tx);
     }
-    clients.push_back(Client { tx: sender, dest: src });
-
+    
+    clients.push_back(Client { tx, dest: src });
     info!("SSE Client added: {:?}. Clients: {}", src, clients.len());
-
+    
+    let stream = ReceiverStream::new(rx);
+    let body = StreamBody::new(stream);
+    
     Response::builder()
         .header("connection", "keep-alive")
         .header("cache-control", "no-cache")

@@ -6,13 +6,14 @@ use dbus::Error;
 
 use std::sync::{Arc, Mutex};
 use std::task;
+use std::time::Duration;
 
 use dbus::message::{MatchRule, SignalArgs};
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::task::Waker;
 
-use serde::export::PhantomData;
+use std::marker::PhantomData;
 use futures_core::Stream;
 
 struct SignalStreamState<U> {
@@ -75,11 +76,8 @@ impl<U: SignalArgs + 'static + Send> SignalStream<U> {
     /// Create a match rule like this:
     /// `let mr = MatchRule::new_signal("com.example.dbustest", "HelloHappened");`
     pub async fn new(connection: Arc<SyncConnection>, mr: MatchRule<'static>) -> Result<Self, Error> {
-        let match_str = mr.match_str();
-
-        let p = dbus::nonblock::Proxy::new("org.freedesktop.DBus", "/org/freedesktop/DBus", connection.clone());
-        use dbus::nonblock::stdintf::org_freedesktop_dbus::DBus;
-        p.add_match(&match_str).await?;
+        let p = dbus::nonblock::Proxy::new("org.freedesktop.DBus", "/org/freedesktop/DBus", Duration::from_secs(5), connection.clone());
+        p.connection.add_match(mr.clone()).await?;
 
         let state = Arc::new(Mutex::new(SignalStreamState {
             signal_queue: Default::default(),
@@ -88,8 +86,10 @@ impl<U: SignalArgs + 'static + Send> SignalStream<U> {
             _u: PhantomData,
         }));
         let state_clone = state.clone();
+        let mr_clone = mr.clone();
+
         let rule_handler = connection.start_receive(
-            mr,
+            mr_clone,
             Box::new(move |h: dbus::Message, _| {
                 let waker = {
                     let mut state = state_clone.lock().expect("Unlock mutex stream state");
@@ -113,7 +113,12 @@ impl<U: SignalArgs + 'static + Send> SignalStream<U> {
             state.rule_handler = rule_handler;
         }
 
-        debug!("Create stream {} - {} ...", rule_handler.0, &match_str);
+        debug!(
+            "Create stream {} - {} ...",
+            rule_handler.0,
+            mr.match_str()
+        );
+
         Ok(SignalStream {
             connection,
             rule_handler,

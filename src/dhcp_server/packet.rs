@@ -30,7 +30,7 @@ pub struct Packet<'a> {
 }
 
 /// Parses Packet from byte array
-pub fn decode(p: &[u8]) -> Result<Packet, CaptivePortalError> {
+pub fn decode(p: &'_ [u8]) -> Result<Packet<'_>, CaptivePortalError> {
     if p[236..240] != COOKIE {
         return Err(CaptivePortalError::DhcpError("Invalid Cookie"));
     }
@@ -104,7 +104,7 @@ impl<'a> Packet<'a> {
     }
 
     /// Creates byte array DHCP packet
-    pub fn encode<'c>(&'c self, p: &'c mut [u8]) -> &[u8] {
+    pub fn encode<'c>(&self, p: &'c mut [u8]) -> &'c [u8] {
         p[..12].clone_from_slice(&[
             (if self.reply { BOOT_REPLY } else { BOOT_REQUEST }),
             1,

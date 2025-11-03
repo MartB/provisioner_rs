@@ -9,6 +9,7 @@ use crate::network_interface::{ActiveConnection, ConnectionState, SSID};
 use crate::CaptivePortalError;
 use dbus::message::SignalArgs;
 use futures_util::StreamExt;
+use std::time::Duration;
 
 impl NetworkBackend {
     /// The hotspot that is created by this service has a unique id.
@@ -17,12 +18,12 @@ impl NetworkBackend {
     /// This is necessary so that network manager does not try to auto connect to the hotspot
     /// connection if nothing else can be found.
     async fn hotspot_remove_existing(&self) -> Result<(), CaptivePortalError> {
-        let p = nonblock::Proxy::new(NM_BUSNAME, NM_SETTINGS_PATH, self.conn.clone());
+        let p = nonblock::Proxy::new(NM_BUSNAME, NM_SETTINGS_PATH, Duration::from_secs(5), self.conn.clone());
         use super::generated::connections::Settings;
         match p.get_connection_by_uuid(HOTSPOT_UUID).await {
             Ok(connection_path) => {
                 info!("Deleting old hotspot configuration {}", &connection_path);
-                let p = nonblock::Proxy::new(NM_BUSNAME, connection_path, self.conn.clone());
+                let p = nonblock::Proxy::new(NM_BUSNAME, connection_path, Duration::from_secs(5), self.conn.clone());
                 use super::generated::connection_nm::Connection;
                 // Don't make this a hard error
                 let _ = p.delete().await;
@@ -37,7 +38,7 @@ impl NetworkBackend {
         self.hotspot_remove_existing().await?;
 
         use super::generated::networkmanager::NetworkManager;
-        let p = nonblock::Proxy::new(NM_BUSNAME, NM_PATH, self.conn.clone());
+        let p = nonblock::Proxy::new(NM_BUSNAME, NM_PATH, Duration::from_secs(5), self.conn.clone());
 
         let connections = p.active_connections().await?;
 
@@ -74,14 +75,14 @@ impl NetworkBackend {
             // add connection
             let settings =
                 wifi_settings::make_arguments_for_sta(ssid, password, address, &self.interface_name, HOTSPOT_UUID)?;
-            let p = nonblock::Proxy::new(NM_BUSNAME, NM_SETTINGS_PATH, self.conn.clone());
+            let p = nonblock::Proxy::new(NM_BUSNAME, NM_SETTINGS_PATH, Duration::from_secs(5), self.conn.clone());
             use super::generated::connections::Settings;
             // We want the dbus nm api AddConnection2 here, but that's not yet available everywhere as of Oct 2019.
             // Instead we first add the connection and then use Update2.
             let connection_path = p.add_connection(settings).await?;
 
             use super::generated::connection_nm::Connection;
-            let p = nonblock::Proxy::new(NM_BUSNAME, connection_path.clone(), self.conn.clone());
+            let p = nonblock::Proxy::new(NM_BUSNAME, connection_path.clone(), Duration::from_secs(5), self.conn.clone());
             // Do not set volatile here! volatile would immediately delete the connection.
             // Settings: Provide an empty array, to use the current settings.
             p.update2(VariantMapNested::new(), IN_MEMORY_ONLY, VariantMap::new())
@@ -91,7 +92,7 @@ impl NetworkBackend {
 
         info!("Starting hotspot ...");
         let active_connection = {
-            let p = nonblock::Proxy::new(NM_BUSNAME, NM_PATH, self.conn.clone());
+            let p = nonblock::Proxy::new(NM_BUSNAME, NM_PATH, Duration::from_secs(5), self.conn.clone());
             use super::generated::networkmanager::NetworkManager;
             p.activate_connection(
                 connection_path.clone(),
@@ -102,7 +103,7 @@ impl NetworkBackend {
         };
 
         {
-            let p = nonblock::Proxy::new(NM_BUSNAME, active_connection.clone(), self.conn.clone());
+            let p = nonblock::Proxy::new(NM_BUSNAME, active_connection.clone(), Duration::from_secs(5), self.conn.clone());
             use super::generated::connection_active::ConnectionActive;
             let state: ConnectionState = p.state().await?.into();
             debug!("Wait for hotspot to settle ... {:?}", state);
@@ -125,7 +126,7 @@ impl NetworkBackend {
         {
             // Make connection "volatile". Can only be done on active connections.
             use super::generated::connection_nm::Connection;
-            let p = nonblock::Proxy::new(NM_BUSNAME, connection_path.clone(), self.conn.clone());
+            let p = nonblock::Proxy::new(NM_BUSNAME, connection_path.clone(), Duration::from_secs(5), self.conn.clone());
 
             // Settings: Provide an empty array, to use the current settings.
             if let Err(e) = p
@@ -148,7 +149,7 @@ impl NetworkBackend {
 
         let rule = StateChanged::match_rule(None, Some(&path)).static_clone();
         let mut stream: SignalStream<StateChanged> = SignalStream::new(self.conn.clone(), rule).await?;
-        for (state, _path) in stream.next().await {
+        if let Some((state, _path)) = stream.next().await {
             if ConnectionState::from(state.state) != ConnectionState::Activated {
                 return Ok(());
             }

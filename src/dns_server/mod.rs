@@ -126,12 +126,12 @@ mod tests {
     use futures_util::future::Either;
     use futures_util::future::try_join;
     use pin_utils::pin_mut;
+    use tokio::time::sleep;
     use std::net::Ipv4Addr;
     use std::time::Duration;
-    use tokio::time::delay_for;
 
     async fn lookup(qname: &str, qtype: QueryType, server: SocketAddr) -> Result<DnsPacket, super::CaptivePortalError> {
-        let mut socket = UdpSocket::bind(("0.0.0.0", 0)).await?;
+        let socket = UdpSocket::bind(("0.0.0.0", 0)).await?;
 
         let mut packet = DnsPacket::new();
 
@@ -180,7 +180,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_domain() {
-        let timeout = delay_for(Duration::from_secs(2));
+        let timeout = sleep(Duration::from_secs(2));
         pin_mut!(timeout);
         let test = test_domain_async();
         pin_mut!(test);

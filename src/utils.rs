@@ -4,13 +4,13 @@ use super::CaptivePortalError;
 use futures_util::future::Either;
 use futures_util::future::try_select;
 use pin_utils::pin_mut;
+use tokio::time::Sleep;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::task::{self, Poll};
 use std::time::Duration;
 use tokio::net::UdpSocket;
-use tokio::time::Delay;
 use tokio::signal::ctrl_c;
 
 /// A wifi password must be between 8 and 32 characters
@@ -147,7 +147,7 @@ pub async fn ctrl_c_with_exit_handler<F, R>(connect_future: F, exit_handler: tok
 /// A timeout future that calls the given exit handler on a timeout and drives the inner future to completion.
 pub struct Timeout<T, DROP> {
     value: T,
-    delay: Delay,
+    delay: Sleep,
     exit_handler: Option<DROP>,
 }
 
@@ -179,7 +179,7 @@ impl<T: Future, DROP: Sized> Future for Timeout<T, DROP> {
         // Now check the timer and call the exit handler if necessary
         // Safety: X_X!
         if self.exit_handler.is_some() {
-            let delay = unsafe { self.as_mut().map_unchecked_mut(|me| &mut me.delay) };
+            let delay: Pin<&mut Sleep> = unsafe { self.as_mut().map_unchecked_mut(|me| &mut me.delay) };
             if let Poll::Ready(()) = delay.poll(cx) {
                 unsafe {
                     self.as_mut().map_unchecked_mut(|me| {
@@ -198,7 +198,7 @@ pub trait FutureWithTimeout: Future {
         where
             Self: Sized,
     {
-        let delay = tokio::time::delay_for(timeout);
+        let delay = tokio::time::sleep(timeout);
         Timeout {
             value: self,
             delay,

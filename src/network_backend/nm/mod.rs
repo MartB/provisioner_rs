@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use futures_util::StreamExt;
 use std::time::Duration;
-use tokio::time::delay_for;
+use tokio::time::sleep;
 
 // Re-export for easier use in sub-modules
 use crate::dbus_tokio;
@@ -94,7 +94,7 @@ impl NetworkBackend {
 
     /// Network might be disabled or "unmanaged". This method tries to enable networking and wifi.
     pub async fn enable_networking_and_wifi(&self) -> Result<(), CaptivePortalError> {
-        let p = nonblock::Proxy::new(NM_BUSNAME, NM_PATH, self.conn.clone());
+        let p = nonblock::Proxy::new(NM_BUSNAME, NM_PATH, Duration::from_secs(5), self.conn.clone());
         use networkmanager::NetworkManager;
         if !p.networking_enabled().await? {
             p.enable(true).await?;
@@ -111,7 +111,7 @@ impl NetworkBackend {
     /// Scan for access points if the last scan is older than 10 seconds
     pub async fn scan_networks(&self) -> Result<(), CaptivePortalError> {
         use generated::device::DeviceWireless;
-        let p = nonblock::Proxy::new(NM_BUSNAME, self.wifi_device_path.clone(), self.conn.clone());
+        let p = nonblock::Proxy::new(NM_BUSNAME, self.wifi_device_path.clone(), Duration::from_secs(5), self.conn.clone());
 
         // request_scan requires a hashmap of dbus::arg::RefArg parameters as argument.
         // Those are not thread safe, eg implement Send, so cannot be wrapped as intermediate state in the
@@ -148,7 +148,7 @@ impl NetworkBackend {
 
     /// The network manager state
     pub async fn state(&self) -> Result<NetworkManagerState, CaptivePortalError> {
-        let p = nonblock::Proxy::new(NM_BUSNAME, NM_PATH, self.conn.clone());
+        let p = nonblock::Proxy::new(NM_BUSNAME, NM_PATH, Duration::from_secs(5), self.conn.clone());
         use networkmanager::NetworkManager;
         Ok(NetworkManagerState::from(p.state().await?))
     }
@@ -158,7 +158,7 @@ impl NetworkBackend {
         self.enable_auto_connect().await;
 
         use connections::Settings;
-        let p = nonblock::Proxy::new(NM_BUSNAME, NM_SETTINGS_PATH, self.conn.clone());
+        let p = nonblock::Proxy::new(NM_BUSNAME, NM_SETTINGS_PATH, Duration::from_secs(5), self.conn.clone());
 
         debug!(
             "Trying to connect to one of {} known connections ...",
@@ -227,7 +227,7 @@ impl NetworkBackend {
 
             // Create connection
             use networkmanager::NetworkManager;
-            let p = nonblock::Proxy::new(NM_BUSNAME, NM_PATH, self.conn.clone());
+            let p = nonblock::Proxy::new(NM_BUSNAME, NM_PATH, Duration::from_secs(5), self.conn.clone());
             let (conn_path, active_connection, _) = p
                 .add_and_activate_connection2(settings, self.wifi_device_path.clone(), "/".into(), options)
                 .await?;
@@ -246,7 +246,7 @@ impl NetworkBackend {
         // Not successful
         if state == ConnectionState::Deactivated {
             use connection_nm::Connection;
-            let p = nonblock::Proxy::new(NM_BUSNAME, connection_path, self.conn.clone());
+            let p = nonblock::Proxy::new(NM_BUSNAME, connection_path, Duration::from_secs(5), self.conn.clone());
             p.delete().await?;
             return Ok(None);
         }
@@ -264,7 +264,7 @@ impl NetworkBackend {
         // Remove connection if not successful. Store it permanently if successful
         if state == ConnectionState::Activated {
             use connection_nm::Connection;
-            let p = nonblock::Proxy::new(NM_BUSNAME, connection_path.clone(), self.conn.clone());
+            let p = nonblock::Proxy::new(NM_BUSNAME, connection_path.clone(), Duration::from_secs(5), self.conn.clone());
 
             // Settings: Provide an empty array, to use the current settings.
             p.update2(VariantMapNested::new(), SAVE_TO_DISK_FLAG, VariantMap::new())
@@ -276,7 +276,7 @@ impl NetworkBackend {
             }));
         } else {
             use connection_nm::Connection;
-            let p = nonblock::Proxy::new(NM_BUSNAME, connection_path, self.conn.clone());
+            let p = nonblock::Proxy::new(NM_BUSNAME, connection_path, Duration::from_secs(5), self.conn.clone());
             p.delete().await?;
             return Ok(None);
         }
@@ -291,7 +291,7 @@ impl NetworkBackend {
         let security = security::get_access_point_security(self.conn.clone(), &ap_path)
             .await?
             .as_str();
-        let access_point_data = nonblock::Proxy::new(NM_BUSNAME, ap_path, self.conn.clone());
+        let access_point_data = nonblock::Proxy::new(NM_BUSNAME, ap_path, Duration::from_secs(5), self.conn.clone());
         use access_point::AccessPoint;
         let hw = access_point_data.hw_address().await?;
         let ssid = String::from_utf8(access_point_data.ssid().await?)?;
@@ -319,7 +319,7 @@ impl NetworkBackend {
         &self,
         mut timeout: std::time::Duration,
     ) -> Result<Vec<WifiConnection>, CaptivePortalError> {
-        let p = nonblock::Proxy::new(NM_BUSNAME, self.wifi_device_path.clone(), self.conn.clone());
+        let p = nonblock::Proxy::new(NM_BUSNAME, self.wifi_device_path.clone(), Duration::from_secs(5), self.conn.clone());
 
         let connections = {
             use device::DeviceWireless;
@@ -347,7 +347,7 @@ impl NetworkBackend {
                 if timeout.as_millis() <= 0 {
                     break access_point_paths;
                 }
-                delay_for(interval).await;
+                sleep(interval).await;
                 timeout -= interval;
             }
         };
