@@ -3,7 +3,8 @@
 
 # NM and Device
 cat networkmanager.xml | dbus-codegen-rust -i org.freedesktop. -c nonblock -m None  -f NetworkManager --dbuscrate ::dbus -o networkmanager.rs
-cat device.xml | dbus-codegen-rust -i org.freedesktop.NetworkManager. -c nonblock -m None  -f Device,Device.Wireless, --dbuscrate ::dbus -o device.rs
+cat device.xml | dbus-codegen-rust -i org.freedesktop.NetworkManager. -c nonblock -m None  -f Device, --dbuscrate ::dbus -o device.rs
+cat device_wireless.xml | dbus-codegen-rust -i org.freedesktop.NetworkManager. -c nonblock -m None  -f Device.Wireless, --dbuscrate ::dbus -o device_wireless.rs
 
 # Connections and Connection
 cat connections.xml | dbus-codegen-rust -i org.freedesktop.NetworkManager. -c nonblock -m None  -f Settings, --dbuscrate ::dbus -o connections.rs
