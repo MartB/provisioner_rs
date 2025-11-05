@@ -31,7 +31,7 @@ impl From<u32> for NetworkManagerState {
             _ => {
                 warn!("Undefined Network Manager state: {}", state);
                 NetworkManagerState::Unknown
-            }
+            },
         }
     }
 }
@@ -85,7 +85,7 @@ impl NetworkBackend {
             state == NetworkManagerState::Connected
                 || (state == NetworkManagerState::ConnectedLimited && !internet_connectivity)
         })
-            .await
+        .await
     }
 
     /// The returned future resolves when either the timeout expired or (internet) connectivity is lost
@@ -98,7 +98,7 @@ impl NetworkBackend {
             state != NetworkManagerState::Connected
                 && (state != NetworkManagerState::ConnectedLimited || internet_connectivity)
         })
-            .await
+        .await
     }
 
     /// Waits up to "timeout" for the network backend to report the condition given in "condition".
@@ -107,8 +107,8 @@ impl NetworkBackend {
         timeout_value: std::time::Duration,
         condition: F,
     ) -> Result<NetworkManagerState, CaptivePortalError>
-        where
-            F: Fn(NetworkManagerState) -> bool,
+    where
+        F: Fn(NetworkManagerState) -> bool,
     {
         use super::networkmanager::NetworkManagerStateChanged as StateChanged;
 
@@ -117,8 +117,7 @@ impl NetworkBackend {
             return Ok(state);
         }
 
-        let mut stream = SignalStream::<StateChanged>::prop_new(&NM_PATH.to_owned().into(), self.conn.clone())
-            .await?;
+        let mut stream = SignalStream::<StateChanged>::prop_new(&NM_PATH.to_owned().into(), self.conn.clone()).await?;
         while let Ok(Some((value, _path))) = timeout(timeout_value, stream.next()).await {
             state = NetworkManagerState::from(value.state);
             if condition(state) {
@@ -143,35 +142,55 @@ impl NetworkBackend {
         timeout_value: std::time::Duration,
         negate: bool,
     ) -> Result<ConnectionState, CaptivePortalError> {
-        let p = nonblock::Proxy::new(NM_BUSNAME, path, Duration::from_secs(5), self.conn.clone());
-
+        let p = nonblock::Proxy::new(NM_BUSNAME, path.clone(), Duration::from_secs(5), self.conn.clone());
         use super::connection_active::ConnectionActive;
+
         let state: ConnectionState = p.state().await?.into();
         if (state == expected_state) ^ negate {
             return Ok(state);
         }
 
         use super::connection_active::ConnectionActiveStateChanged as StateChanged;
-
-        let rule = StateChanged::match_rule(None, None).static_clone();
+        let rule = StateChanged::match_rule(None, Some(&path)).static_clone();
         let stream: SignalStream<StateChanged> = SignalStream::new(self.conn.clone(), rule).await?;
         pin_utils::pin_mut!(stream);
-        let mut stream = stream; // Idea IDE Workaround
 
-        while let Ok(Some((state, _path))) = timeout(timeout_value, stream.next()).await {
-            let state = ConnectionState::from(state.state);
-            if (state == expected_state) ^ negate {
-                return Ok(state);
+        let p_clone = p.clone();
+        match timeout(timeout_value, async move {
+            while let Some((signal, _msg)) = stream.next().await {
+                let new_state = ConnectionState::from(signal.state);
+                if (new_state == expected_state) ^ negate {
+                    return Ok::<ConnectionState, dbus::Error>(new_state);
+                }
             }
+            // Stream ended without finding expected state
+            // Try to get final state, but if object is gone, assume it's deactivated
+            match p_clone.state().await {
+                Ok(s) => Ok(s.into()),
+                Err(_) => Ok(ConnectionState::Deactivated),
+            }
+        })
+        .await
+        {
+            Ok(result) => result.map_err(Into::into),
+            Err(_) => {
+                // Timeout - try to get current state, assume deactivated if object is gone
+                match p.state().await {
+                    Ok(s) => Ok(s.into()),
+                    Err(_) => Ok(ConnectionState::Deactivated),
+                }
+            },
         }
-
-        let state: ConnectionState = p.state().await?.into();
-        Ok(state)
     }
 
     pub async fn enable_auto_connect(&self) {
         use super::device::Device;
-        let p = nonblock::Proxy::new(NM_BUSNAME, &self.wifi_device_path, Duration::from_secs(5), self.conn.clone());
+        let p = nonblock::Proxy::new(
+            NM_BUSNAME,
+            &self.wifi_device_path,
+            Duration::from_secs(5),
+            self.conn.clone(),
+        );
         if let Err(e) = p.set_autoconnect(true).await {
             warn!("Failed to enable autoconnect for {}: {}", self.interface_name, e);
         }

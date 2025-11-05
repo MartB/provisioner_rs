@@ -7,7 +7,8 @@ use futures_util::stream::StreamExt;
 
 use super::device;
 use crate::dbus_tokio::SignalStream;
-use crate::network_backend::nm::generated::device::{DeviceWirelessAccessPointAdded, DeviceWirelessAccessPointRemoved};
+use crate::network_backend::nm::generated::device_wireless;
+use crate::network_backend::nm::generated::device_wireless::{DeviceWirelessAccessPointAdded, DeviceWirelessAccessPointRemoved};
 use crate::network_backend::{NetworkBackend, NM_BUSNAME};
 use crate::network_interface::WifiConnectionEventType;
 use crate::CaptivePortalError;
@@ -37,25 +38,25 @@ pub async fn ap_changed_stream(
 ) -> Result<BoxStream<'static, AccessPointChanged>, CaptivePortalError> {
     // This is implemented via stream merging, because each subscription is encapsulated in its own stream.
 
-    let rule_added = device::DeviceWirelessAccessPointAdded::match_rule(
+    let rule_added = device_wireless::DeviceWirelessAccessPointAdded::match_rule(
         Some(&NM_BUSNAME.to_owned().into()),
         Some(&network_manager.wifi_device_path.clone().into()),
     )
     .static_clone();
 
-    let rule_removed = device::DeviceWirelessAccessPointRemoved::match_rule(
+    let rule_removed = device_wireless::DeviceWirelessAccessPointRemoved::match_rule(
         Some(&NM_BUSNAME.to_owned().into()),
         Some(&network_manager.wifi_device_path.clone().into()),
     )
     .static_clone();
 
     let inner_stream_added =
-        SignalStream::<device::DeviceWirelessAccessPointAdded>::new(network_manager.conn.clone(), rule_added)
+        SignalStream::<device_wireless::DeviceWirelessAccessPointAdded>::new(network_manager.conn.clone(), rule_added)
             .await?
             .map(helper_1);
 
     let inner_stream_removed =
-        SignalStream::<device::DeviceWirelessAccessPointRemoved>::new(network_manager.conn.clone(), rule_removed)
+        SignalStream::<device_wireless::DeviceWirelessAccessPointRemoved>::new(network_manager.conn.clone(), rule_removed)
             .await?
             .map(helper_2);
 

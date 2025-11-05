@@ -89,32 +89,67 @@ async fn handle_request(
 
     let mut packet = DnsPacket::new();
     packet.header.id = request.header.id;
-    packet.header.recursion_desired = true;
-    packet.header.recursion_available = true;
     packet.header.response = true;
+    packet.header.recursion_desired = request.header.recursion_desired;
+    packet.header.recursion_available = false;
 
-    if request.questions.is_empty() {
+    if request.questions.is_empty() || request.questions.len() > 1 {
         packet.header.rescode = ResultCode::FORMERR;
+        warn!("Received DNS query with invalid question amount {} from {}", request.questions.len(), src);
     } else {
-        let question = &request.questions[0];
-        info!("Received DNS query: {:?}", question);
-
-        packet.questions.push(question.clone());
         packet.header.rescode = ResultCode::NOERROR;
 
-        let answer = DnsRecord::A {
-            domain: question.name.clone(),
-            addr: server.server_addr.ip().clone(),
-            ttl: 360,
-        };
-        packet.answers.push(answer);
+        let question = &request.questions[0];
+        packet.questions.push(question.clone());
+        info!(
+            "Received DNS query from {}: {} ({:?})",
+            src, question.name, question.qtype
+        );
+
+        match question.qtype {
+            dns_query::QueryType::A => {
+                packet.answers.push(DnsRecord::A {
+                    domain: question.name.clone(),
+                    addr: server.server_addr.ip().clone(),
+                    ttl: 60,
+                });
+                info!(
+                    "Responding to {} with A record {} -> {}",
+                    src,
+                    question.name,
+                    server.server_addr.ip()
+                );
+            },
+            _ => {
+                info!("Responding to {} with NOERROR query type {:?}", src, question.qtype);
+            }
+        }
     }
 
-    packet.write(&mut res_buffer)?;
+    if let Err(e) = packet.write(&mut res_buffer) {
+        error!("Failed to write DNS packet for {}: {:?}", src, e);
+        return Err(e.into());
+    }
 
     let len = res_buffer.pos();
-    let data = res_buffer.get_range(0, len)?;
-    Ok(socket.send_to(data, src).await?)
+    let data = match res_buffer.get_range(0, len) {
+        Ok(d) => d,
+        Err(e) => {
+            error!("Failed to read buffer for {}: {:?}", src, e);
+            return Err(e.into());
+        }
+    };
+
+    match socket.send_to(data, src).await {
+        Ok(n) => {
+            info!("Sent {} bytes DNS response to {}", n, src);
+            Ok(n)
+        }
+        Err(e) => {
+            error!("Failed to send DNS response to {}: {:?}", src, e);
+            Err(e.into())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -165,7 +200,7 @@ mod tests {
                 DnsRecord::A { domain, addr, ttl } => {
                     assert_eq!(&domain as &str, "www.google.com");
                     assert_eq!(&addr, &socket_addr.ip());
-                    assert_eq!(*ttl, 360);
+                    assert_eq!(*ttl, 60);
                     let _ = exit_handler.send(());
                     Ok(())
                 },

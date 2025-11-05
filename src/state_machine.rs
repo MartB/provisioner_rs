@@ -5,9 +5,9 @@ use crate::http_server::WifiConnectionRequest;
 use crate::network_backend::NetworkBackend;
 use crate::network_interface::credentials_from_data;
 use crate::utils::ctrl_c_or_future;
-use crate::{CaptivePortalError, verify_password, ctrl_c_with_exit_handler};
 use crate::ConnectionState;
 use crate::NetworkManagerState;
+use crate::{ctrl_c_with_exit_handler, verify_password, CaptivePortalError};
 use log::info;
 use std::convert::TryInto;
 use std::time::Duration;
@@ -89,15 +89,15 @@ impl StateMachine {
                 Ok(match state {
                     NetworkManagerState::Unknown | NetworkManagerState::Asleep | NetworkManagerState::Disconnected => {
                         Some(StateMachine::ActivatePortal(config, nm))
-                    }
+                    },
                     NetworkManagerState::Disconnecting | NetworkManagerState::Connecting => {
                         Some(StateMachine::TryReconnect(config, nm))
-                    }
+                    },
                     NetworkManagerState::Connected | NetworkManagerState::ConnectedLimited => {
                         Some(StateMachine::Connected(config, nm))
-                    }
+                    },
                 })
-            }
+            },
             StateMachine::TryReconnect(config, nm) => {
                 info!("No connection found. Trying to reestablish");
                 nm.enable_networking_and_wifi().await?;
@@ -112,10 +112,10 @@ impl StateMachine {
                         if state {
                             return Ok(Some(StateMachine::Connected(config, nm)));
                         }
-                    }
+                    },
                 }
                 return Ok(Some(StateMachine::ActivatePortal(config, nm)));
-            }
+            },
             StateMachine::Connected(config, nm) => {
                 nm.deactivate_hotspots().await?;
 
@@ -125,10 +125,10 @@ impl StateMachine {
                 info!("Current connectivity: {:?}", c_state);
 
                 match c_state {
-                    Ok(_) => {}
+                    Ok(_) => {},
                     Err(CaptivePortalError::NotRequiredConnectivity(_)) => {
                         return Ok(Some(StateMachine::TryReconnect(config, nm)));
-                    }
+                    },
                     Err(e) => return Err(e),
                 }
 
@@ -137,16 +137,17 @@ impl StateMachine {
                 }
 
                 // Await a connectivity change, ctrl+c or the timeout
-                let r = ctrl_c_or_future(nm
-                    .wait_for_connectivity_lost(config.internet_connectivity, Duration::from_secs(config.retry_in))
-                ).await?;
+                let r = ctrl_c_or_future(
+                    nm.wait_for_connectivity_lost(config.internet_connectivity, Duration::from_secs(config.retry_in)),
+                )
+                .await?;
 
                 match r {
                     // Ctrl+C
                     None => Ok(Some(StateMachine::Exit(nm))),
                     Some(_) => Ok(Some(StateMachine::TryReconnect(config, nm))),
                 }
-            }
+            },
             StateMachine::ActivatePortal(mut config, nm) => {
                 nm.enable_networking_and_wifi().await?;
                 nm.deactivate_hotspots().await?;
@@ -156,23 +157,25 @@ impl StateMachine {
                 info!("Acquire wifi access point list. This may take a minute ...");
                 let wifi_access_points = nm.list_access_points(Duration::from_secs(7)).await?;
 
-                let r = timeout(Duration::from_secs(25),nm
-                    .hotspot_start(config.ssid.clone(), config.passphrase.clone(), Some(config.gateway)))
-                    .await;
+                let r = timeout(
+                    Duration::from_secs(25),
+                    nm.hotspot_start(config.ssid.clone(), config.passphrase.clone(), Some(config.gateway)),
+                )
+                .await;
 
                 let active_connection = match r {
                     Ok(Ok(r)) => r.active_connection_path,
                     Err(_) => {
                         warn!("Failed to create hotspot: Timeout. Trying to establish a connection instead.");
                         return Ok(Some(StateMachine::TryReconnect(config, nm)));
-                    }
+                    },
                     Ok(Err(e)) => {
                         warn!(
                             "Failed to create hotspot: {}. Trying to establish a connection instead.",
                             e
                         );
                         return Ok(Some(StateMachine::TryReconnect(config, nm)));
-                    }
+                    },
                 };
 
                 info!("Activating portal services");
@@ -185,7 +188,7 @@ impl StateMachine {
                     Duration::from_secs(config.retry_in),
                 )?;
 
-                let r = ctrl_c_with_exit_handler(portal,exit_handler).await?;
+                let r = ctrl_c_with_exit_handler(portal, exit_handler).await?;
                 info!("Portal closed");
                 match r {
                     // Ctrl+C
@@ -198,9 +201,9 @@ impl StateMachine {
                             // Timeout
                             None => Ok(Some(StateMachine::TryReconnect(config, nm))),
                         }
-                    }
+                    },
                 }
-            }
+            },
             StateMachine::Connect(config, nm, network) => {
                 info!("Connecting ...");
 
@@ -224,12 +227,12 @@ impl StateMachine {
                 } else {
                     Ok(Some(StateMachine::ActivatePortal(config, nm)))
                 }
-            }
+            },
             StateMachine::Exit(nm) => {
                 info!("Exiting");
                 nm.quit();
                 Ok(None)
-            }
+            },
         }
     }
 }
@@ -239,9 +242,14 @@ impl StateMachine {
 /// This is not async, because current async file io implementations use the sync API with a background thread.
 /// In that case we can do sync io as well (in the main executor thread) and are more efficient!
 fn update_portal_info_via_file(config: &mut Config) {
+    // No file, skip
+    if config.passphrase_file.is_none() {
+        return;
+    }
+
     use std::fs::File;
-    use std::io::BufReader;
     use std::io::BufRead;
+    use std::io::BufReader;
 
     let file = config.passphrase_file.as_ref().and_then(|pfile| File::open(pfile).ok());
     if let Some(file) = file {
@@ -262,8 +270,8 @@ fn update_portal_info_via_file(config: &mut Config) {
                     info!("Updated portal ssid via file: {}", ssid);
                     config.ssid = ssid.to_owned();
                 }
-            }
-            _ => warn!("Portal SSID/Password in file invalid!")
+            },
+            _ => warn!("Portal SSID/Password in file invalid!"),
         }
     } else {
         warn!("Portal SSID/Password file given, but file is not readable!");
@@ -272,13 +280,13 @@ fn update_portal_info_via_file(config: &mut Config) {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
     use std::io::BufWriter;
+    use std::io::Write;
 
     #[test]
     fn update_portal_info_via_file() {
         let mut config = super::Config::new();
-        config.ssid="default".to_owned();
+        config.ssid = "default".to_owned();
         let file = tempfile::NamedTempFile::new().unwrap();
         let path = file.path().to_path_buf();
         let mut file = BufWriter::new(file);

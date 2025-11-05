@@ -41,6 +41,7 @@ pub struct DHCPServer {
     exit_receiver: tokio::sync::oneshot::Receiver<()>,
     server_addr: SocketAddrV4,
     server_ip_octets: [u8; 4],
+    interface: String,
     dns_ips: [u8; 8],
     pub only_once: bool,
 }
@@ -53,7 +54,7 @@ struct Sender {
 
 impl DHCPServer {
     /// The default port is 67
-    pub fn new(server_addr: SocketAddrV4) -> (Self, tokio::sync::oneshot::Sender<()>) {
+    pub fn new(server_addr: SocketAddrV4, interface: String) -> (Self, tokio::sync::oneshot::Sender<()>) {
         // Construct the dns dhcp option. Requires two dns addresses (2*IPv4 ala 4 octets).
         // We have only one dns (the router IP itself), so copying that two times is sufficient
         let mut dns_ips: [u8; 8] = [0; 8];
@@ -73,6 +74,7 @@ impl DHCPServer {
                 lease_duration: Duration::new(LEASE_DURATION_SECS as u64, 0),
                 dns_ips,
                 only_once: false,
+                interface: interface,
             },
             exit_handler,
         )
@@ -84,14 +86,25 @@ impl DHCPServer {
     }
 
     async fn bind(&mut self) -> Result<tokio::net::UdpSocket, super::CaptivePortalError> {
-        let socket = tokio::net::UdpSocket::bind(SocketAddr::V4(self.server_addr.clone())).await?;
+        // DHCP servers MUST bind to 0.0.0.0:67 to receive broadcasts
+        let socket = tokio::net::UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 67)).await?;
+
+        // Binding to an interface is required for broadcasts to work!
+        socket.bind_device(Some(self.interface.as_bytes()))?;
+
         socket
             .set_broadcast(true)
-            .expect("Broadcast flag on udpsocket for dhcp server");
-        self.server_addr
-            .set_port(socket.local_addr().expect("Local addr").port());
+            .expect("Failed to set broadcast flag on UDP socket");
 
-        info!("Started dhcp server on {}", &self.server_addr);
+        // Update server_addr with actual bound address
+        let bound_addr = socket.local_addr()?;
+        self.server_addr.set_port(bound_addr.port());
+
+        info!(
+            "DHCP server ready on {} (serving from {})",
+            bound_addr,
+            self.server_addr.ip()
+        );
         Ok(socket)
     }
 
@@ -103,35 +116,46 @@ impl DHCPServer {
         };
 
         let mut in_buf: [u8; 1500] = [0; 1500];
+        info!("DHCP server entering receive loop...");
+
         loop {
-            let future = super::utils::receive_or_exit(&mut socket, &mut self.exit_receiver, &mut in_buf).await?;
-            match future {
-                // Wait for either a received packet or the exit signal
-                Some((size, socket_addr)) => {
-                    if let Ok(p) = decode(&in_buf[..size]) {
-                        sender.src = socket_addr;
-                        match p.message_type() {
-                            Ok(options::MessageType::Discover) => {
-                                self.handle_discover(p, &mut sender, &mut socket).await?;
-                            },
-                            Ok(options::MessageType::Request) => {
-                                self.handle_request(p, &mut sender, &mut socket).await?;
-                            },
-                            Ok(options::MessageType::Release) | Ok(options::MessageType::Decline) => {
-                                self.handle_release(p);
-                            },
-                            _ => {},
-                        };
+            tokio::select! {
+                recv_result = socket.recv_from(&mut in_buf) => {
+                    let (size, socket_addr) = recv_result?;
+                    info!("Received {} bytes from {}", size, socket_addr);
+
+                    match decode(&in_buf[..size]) {
+                        Ok(p) => {
+                            info!("Decoded DHCP packet");
+                            sender.src = socket_addr;
+                            match p.message_type() {
+                                Ok(options::MessageType::Discover) => {
+                                    self.handle_discover(p, &mut sender, &mut socket).await?;
+                                }
+                                Ok(options::MessageType::Request) => {
+                                    self.handle_request(p, &mut sender, &mut socket).await?;
+                                }
+                                Ok(options::MessageType::Release) => {
+                                    self.handle_release(p);
+                                }
+                                _ => {
+                                    println!("decoded something that didnt fit our message type?!")
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            warn!("Failed to decode DHCP packet: {:?}", e);
+                        }
                     }
-                },
-                // Exit signal received
-                None => break,
-            };
-            #[cfg(tests)]
-            {
-                if self.only_once {
+                }
+                _ = &mut self.exit_receiver => {
                     break;
                 }
+            }
+
+            #[cfg(test)]
+            if self.only_once {
+                break;
             }
         }
 
@@ -143,14 +167,13 @@ impl DHCPServer {
     #[inline]
     fn for_this_server(&self, packet: &Packet) -> bool {
         match packet.option(options::SERVER_IDENTIFIER) {
-            None => false,
-            Some(x) => x == &self.server_ip_octets,
+            Some(id) => id == &self.server_ip_octets, // Must match server identifier
+            None => self.current_lease(&packet.chaddr).is_some(), // Only allow if we already leased to this client
         }
     }
 
     // DHCP lease address range is server_ip[3]+1..255
     fn available(&self, chaddr: &[u8; 6], ip: &[u8; 4]) -> bool {
-        // The last ip octet is a wrapped number 0..LEASE_NUM (we are only on subset 255.255.255.0)
         let pos = ip[3];
         let in_range = pos > self.server_ip_octets[3] && pos < 255;
         if !in_range {
@@ -159,14 +182,20 @@ impl DHCPServer {
 
         let ip_u32: u32 = bytes_u32!(ip);
 
-        // Check if in lease table and if address has been taken by another client
+        // Check if in lease table
         if let Some(x) = self.leases.get(&ip_u32) {
-            if x.0 != *chaddr && !Instant::now().gt(&x.1) {
+            // If it's for the same client, it's available
+            if x.0 == *chaddr {
+                return true;
+            }
+            // If it's for a different client and NOT expired, it's NOT available
+            if Instant::now() < x.1 {
                 return false;
             }
+            // If expired, it's available
         }
 
-        return true;
+        true
     }
 
     fn current_lease(&self, chaddr: &[u8; 6]) -> Option<u32> {
@@ -180,10 +209,15 @@ impl DHCPServer {
 
     async fn handle_discover(
         &mut self,
-        in_packet: packet::Packet<'_>,
+        in_packet: packet::Packet,
         sender: &mut Sender,
         socket: &mut tokio::net::UdpSocket,
     ) -> Result<usize, std::io::Error> {
+        info!(
+            "DISCOVER from {:?}, requested IP: {:?}",
+            in_packet.chaddr,
+            in_packet.option(options::REQUESTED_IP_ADDRESS)
+        );
         // Prefer client's choice if available
         let ip = in_packet.option(options::REQUESTED_IP_ADDRESS).and_then(|r| {
             if r.len() == 4 {
@@ -213,7 +247,14 @@ impl DHCPServer {
                 let mut ip_offer = self.server_ip_octets.clone();
                 // Start with one number higher than server ip + lease offset
                 self.last_lease = (self.last_lease + 1) % LEASE_NUM;
-                ip_offer[3] = ip_offer[3] + self.last_lease;
+                // Wrap around within the valid range
+                let new_octet = self.server_ip_octets[3].wrapping_add(1 + self.last_lease);
+                // Ensure it stays below 255
+                ip_offer[3] = if new_octet == 255 || new_octet <= self.server_ip_octets[3] {
+                    self.server_ip_octets[3] + 1
+                } else {
+                    new_octet
+                };
 
                 if self.available(&in_packet.chaddr, &ip_offer) {
                     result = Some(ip_offer);
@@ -225,7 +266,7 @@ impl DHCPServer {
 
         // Return reply if ip could be found
         if let Some(ip) = ip {
-            let request_options = in_packet.option(options::PARAMETER_REQUEST_LIST).unwrap_or(&[]);
+            let request_options = in_packet.option(options::PARAMETER_REQUEST_LIST).unwrap_or(Vec::new());
             return reply(
                 options::MessageType::Offer,
                 lease_options(&self.server_ip_octets, &self.dns_ips, request_options),
@@ -242,7 +283,7 @@ impl DHCPServer {
 
     async fn handle_request(
         &mut self,
-        in_packet: packet::Packet<'_>,
+        in_packet: packet::Packet,
         sender: &mut Sender,
         socket: &mut tokio::net::UdpSocket,
     ) -> Result<usize, std::io::Error> {
@@ -263,7 +304,7 @@ impl DHCPServer {
         if !self.available(&in_packet.chaddr, &req_ip) {
             return reply(
                 options::MessageType::Nak,
-                nak_options(b"Requested IP not available"),
+                nak_options(b"Requested IP not available".to_vec()),
                 in_packet,
                 [0, 0, 0, 0],
                 sender,
@@ -277,7 +318,7 @@ impl DHCPServer {
                 (in_packet.chaddr, Instant::now().add(self.lease_duration)),
             );
         }
-        let request_options = in_packet.option(options::PARAMETER_REQUEST_LIST).unwrap_or(&[]);
+        let request_options = in_packet.option(options::PARAMETER_REQUEST_LIST).unwrap_or(Vec::new());
         reply(
             options::MessageType::Ack,
             lease_options(&self.server_ip_octets, &self.dns_ips, request_options),
@@ -289,7 +330,7 @@ impl DHCPServer {
         .await
     }
 
-    fn handle_release(&mut self, in_packet: packet::Packet<'_>) {
+    fn handle_release(&mut self, in_packet: packet::Packet) {
         // Ignore requests to alternative DHCP server
         if !self.for_this_server(&in_packet) {
             return;
@@ -300,35 +341,44 @@ impl DHCPServer {
     }
 }
 
-fn lease_options<'a>(router_ip: &'a [u8; 4], dns_ips: &'a [u8; 8], options: &[u8]) -> Vec<DhcpOption<'a>> {
+fn lease_options<'a>(router_ip: &'a [u8; 4], dns_ips: &'a [u8; 8], options: Vec<u8>) -> Vec<DhcpOption> {
     let mut vec = Vec::new();
 
     vec.push(options::DhcpOption {
         code: options::IP_ADDRESS_LEASE_TIME,
-        data: &LEASE_DURATION_BYTES,
+        data: LEASE_DURATION_BYTES.to_vec(),
     });
     if options.contains(&options::SUBNET_MASK) {
         vec.push(options::DhcpOption {
             code: options::SUBNET_MASK,
-            data: &SUBNET_MASK,
+            data: SUBNET_MASK.to_vec(),
         });
     }
     if options.contains(&options::ROUTER) {
         vec.push(options::DhcpOption {
             code: options::ROUTER,
-            data: router_ip,
+            data: router_ip.to_vec(),
         });
     }
     if options.contains(&options::DOMAIN_NAME_SERVER) {
         vec.push(options::DhcpOption {
             code: options::DOMAIN_NAME_SERVER,
-            data: dns_ips,
+            data: dns_ips.to_vec(),
         });
     }
+
+    // Force captive portal option
+    if options.contains(&options::CAPTIVE_PORTAL) {
+        vec.push(options::DhcpOption {
+            code: options::CAPTIVE_PORTAL,
+            data: format!("https://leocommon.local/api/cap_info").into_bytes(),
+        });
+    }
+
     vec
 }
 
-fn nak_options(message: &'_ [u8]) -> Vec<DhcpOption<'_>> {
+fn nak_options(message: Vec<u8>) -> Vec<DhcpOption> {
     vec![options::DhcpOption {
         code: options::MESSAGE,
         data: message,
@@ -343,8 +393,8 @@ fn nak_options(message: &'_ [u8]) -> Vec<DhcpOption<'_>> {
 /// are added automatically.
 async fn reply(
     msg_type: options::MessageType,
-    additional_options: Vec<DhcpOption<'_>>,
-    req_packet: packet::Packet<'_>,
+    additional_options: Vec<DhcpOption>,
+    req_packet: packet::Packet,
     offer_ip: [u8; 4],
     sender: &mut Sender,
     socket: &mut tokio::net::UdpSocket,
@@ -359,11 +409,11 @@ async fn reply(
     let mut opts: Vec<DhcpOption> = Vec::with_capacity(additional_options.len() + 2);
     opts.push(DhcpOption {
         code: options::DHCP_MESSAGE_TYPE,
-        data: mt,
+        data: mt.to_vec(),
     });
     opts.push(DhcpOption {
         code: options::SERVER_IDENTIFIER,
-        data: &sender.server_ip,
+        data: sender.server_ip.to_vec(),
     });
     opts.extend(additional_options);
 
@@ -376,16 +426,30 @@ async fn reply(
         broadcast: req_packet.broadcast,
         ciaddr,
         yiaddr: offer_ip,
-        siaddr: [0, 0, 0, 0],
+        siaddr: sender.server_ip,
         giaddr: req_packet.giaddr,
         chaddr: req_packet.chaddr,
         options: opts,
     };
     let mut addr = sender.src;
+    addr.set_port(68);
+
     if p.broadcast || addr.ip() == IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0)) {
-        addr.set_ip(IpAddr::V4(Ipv4Addr::new(255, 255, 255, 255)));
+        addr.set_ip(IpAddr::V4(Ipv4Addr::BROADCAST));
+        info!("Broadcasting DHCP to {} (offer IP: {:?})", addr, offer_ip);
     }
-    socket.send_to(p.encode(sender.out_buf.as_mut()), &addr).await
+
+    info!("Sending DHCP to {} (offer IP: {:?})", addr, offer_ip);
+    match socket.send_to(p.encode(sender.out_buf.as_mut()), &addr).await {
+        Ok(n) => {
+            info!("Sent {} bytes", n);
+            Ok(n)
+        },
+        Err(e) => {
+            error!("Failed to send DHCP reply: {}", e);
+            Err(e)
+        },
+    }
 }
 
 #[cfg(test)]
@@ -393,13 +457,13 @@ mod tests {
     use super::super::CaptivePortalError;
     use super::{options::*, packet::decode, DHCPServer, DhcpOption, Packet};
     use futures_util::future::select;
-    use futures_util::future::Either;
     use futures_util::future::try_join;
+    use futures_util::future::Either;
     use pin_utils::pin_mut;
     use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
     use std::time::Duration;
-    use tokio::time::sleep;
     use tokio::net::UdpSocket;
+    use tokio::time::sleep;
 
     fn new_dhcp_discover(request_ip: [u8; 4]) -> Vec<u8> {
         let mut vec = Vec::with_capacity(1000);
@@ -426,15 +490,15 @@ mod tests {
             options: vec![
                 DhcpOption {
                     code: DHCP_MESSAGE_TYPE,
-                    data: &options_buf[0..1],
+                    data: options_buf[0..1].to_vec(),
                 }, // 1 octet
                 DhcpOption {
                     code: REQUESTED_IP_ADDRESS,
-                    data: &options_buf[1..5],
+                    data: options_buf[1..5].to_vec(),
                 }, // 4 octets
                 DhcpOption {
                     code: PARAMETER_REQUEST_LIST,
-                    data: &options_buf[6..10],
+                    data: options_buf[6..10].to_vec(),
                 }, // 1 per option
             ],
         };
@@ -465,15 +529,15 @@ mod tests {
             options: vec![
                 DhcpOption {
                     code: DHCP_MESSAGE_TYPE,
-                    data: &options_buf[0..1],
+                    data: options_buf[0..1].to_vec(),
                 }, // 1 octet
                 DhcpOption {
                     code: REQUESTED_IP_ADDRESS,
-                    data: &options_buf[1..5],
+                    data: options_buf[1..5].to_vec(),
                 }, // 4 octets
                 DhcpOption {
                     code: SERVER_IDENTIFIER,
-                    data: &options_buf[6..10],
+                    data: options_buf[6..10].to_vec(),
                 }, // 4 octets
             ],
         };
@@ -486,7 +550,7 @@ mod tests {
         res_buffer: &'a mut [u8],
         request_ip: [u8; 4],
         server_addr: SocketAddrV4,
-    ) -> Result<Packet<'a>, CaptivePortalError> {
+    ) -> Result<Packet, CaptivePortalError> {
         let socket = UdpSocket::bind(("0.0.0.0", 0)).await?;
 
         // DHCP offer
@@ -494,9 +558,12 @@ mod tests {
         socket.send_to(&packet, SocketAddr::V4(server_addr.clone())).await?;
         let (_, _) = socket.recv_from(res_buffer).await?;
         let packet = decode(res_buffer)?;
-        assert_eq!(&[2], packet.option(DHCP_MESSAGE_TYPE).expect("message_type"));
-        assert_eq!(&[255, 255, 255, 0], packet.option(SUBNET_MASK).expect("subnet_mask"));
-        assert_eq!(&server_addr.ip().octets(), packet.option(ROUTER).expect("router"));
+        assert_eq!(vec![2], packet.option(DHCP_MESSAGE_TYPE).expect("message_type"));
+        assert_eq!(vec![255, 255, 255, 0], packet.option(SUBNET_MASK).expect("subnet_mask"));
+        assert_eq!(
+            server_addr.ip().octets().to_vec(),
+            packet.option(ROUTER).expect("router")
+        );
         assert_eq!(
             &server_addr.ip().octets(),
             &packet.option(DOMAIN_NAME_SERVER).expect("dns_servers")[0..4]
@@ -513,7 +580,7 @@ mod tests {
 
     async fn test_domain_async() {
         let socket_addr = SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 1), 0);
-        let (mut dhcp_server, exit_handler) = DHCPServer::new(socket_addr);
+        let (mut dhcp_server, exit_handler) = DHCPServer::new(socket_addr, "lo0".to_string());
         dhcp_server.only_once = true;
 
         let socket = dhcp_server.bind().await.expect("Socket bind");

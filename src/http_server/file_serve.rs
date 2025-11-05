@@ -110,26 +110,21 @@ pub fn serve_file(
                 .and_then(|f| Some(FileWrapper::from_included(&f)))
         },
     };
-    // A captive portal catches all GET requests (that accept */* or text) and redirects to the main page.
-    if file.is_none() {
-        if let Some(v) = req.headers().get("Accept") {
-            let accept = v.to_str()?;
-            if accept.contains("text") || accept.contains("*/*") {
-                let state = state.lock().expect("Lock http_state mutex");
-                let redirect_loc = format!(
-                    "http://{}:{}/index.html",
-                    state.server_addr.ip().to_string(),
-                    state.server_addr.port()
-                );
-                drop(state); // release mutex
-                *response.status_mut() = StatusCode::FOUND;
-                response.headers_mut().append(
-                    "Location",
-                    HeaderValue::from_str(&redirect_loc).expect("Headervalue from generated string"),
-                );
-                return Ok(response);
-            }
-        }
+    // A captive portal catches all GET requests and redirects to the main page.
+    if file.is_none() {    
+        let state = state.lock().expect("Lock http_state mutex");
+        let redirect_loc = format!(
+            "http://{}:{}/index.html",
+            state.server_addr.ip().to_string(),
+            state.server_addr.port()
+        );
+        drop(state);
+        *response.status_mut() = StatusCode::FOUND;
+        response.headers_mut().append(
+            "Location",
+            HeaderValue::from_str(&redirect_loc).expect("Headervalue from generated string"),
+        );
+        return Ok(response);
     }
 
     // Serve UI

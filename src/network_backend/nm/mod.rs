@@ -23,6 +23,7 @@ use tokio::time::sleep;
 
 // Re-export for easier use in sub-modules
 use crate::dbus_tokio;
+use crate::network_backend::nm::generated::connections::Settings;
 use crate::network_interface::{
     AccessPointCredentials, ActiveConnection, ConnectionState, NetworkManagerState, WifiConnection, SSID,
 };
@@ -44,6 +45,7 @@ pub(crate) const HOTSPOT_UUID: &str = "2b0d0f1d-b79d-43af-bde1-71744625642e";
 pub const SAVE_TO_DISK_FLAG: u32 = 0x01;
 pub const VOLATILE_FLAG: u32 = 0x8 | 0x10;
 pub const IN_MEMORY_ONLY: u32 = 0x8 | 0x20;
+pub const CONNECTION2_IN_MEMORY_ONLY: u32 = 0x2;
 
 #[derive(Clone)]
 pub struct NetworkBackend {
@@ -54,7 +56,7 @@ pub struct NetworkBackend {
     /// Mac address of the own network interface
     hw: String,
     /// Network interface name
-    interface_name: String,
+    pub(crate) interface_name: String,
 }
 
 impl NetworkBackend {
@@ -110,7 +112,7 @@ impl NetworkBackend {
 
     /// Scan for access points if the last scan is older than 10 seconds
     pub async fn scan_networks(&self) -> Result<(), CaptivePortalError> {
-        use generated::device::DeviceWireless;
+        use generated::device_wireless::DeviceWireless;
         let p = nonblock::Proxy::new(NM_BUSNAME, self.wifi_device_path.clone(), Duration::from_secs(5), self.conn.clone());
 
         // request_scan requires a hashmap of dbus::arg::RefArg parameters as argument.
@@ -150,7 +152,8 @@ impl NetworkBackend {
     pub async fn state(&self) -> Result<NetworkManagerState, CaptivePortalError> {
         let p = nonblock::Proxy::new(NM_BUSNAME, NM_PATH, Duration::from_secs(5), self.conn.clone());
         use networkmanager::NetworkManager;
-        Ok(NetworkManagerState::from(p.state().await?))
+        //Ok(NetworkManagerState::from(p.state().await?))
+        Ok(NetworkManagerState::Disconnected)
     }
 
     /// Let network manager try to auto-connect.
@@ -171,6 +174,30 @@ impl NetworkBackend {
             Err(e) => Err(e),
         }
     }
+
+    /// Checks whether a given connection path exists in NetworkManager
+    async fn connection_exists(
+        &self,
+        connection_path: &dbus::Path<'_>,
+    ) -> Result<bool, CaptivePortalError> {
+        use nonblock::Proxy;
+        use std::time::Duration;
+
+        // Create a proxy to NetworkManager Settings
+        let proxy = Proxy::new(
+            NM_BUSNAME,
+            NM_SETTINGS_PATH,
+            Duration::from_secs(5),
+            self.conn.clone(),
+        );
+
+        // Get all saved connections
+        let connections: Vec<dbus::Path<'static>> = proxy.list_connections().await?;
+
+        // Compare by value (Path implements PartialEq)
+        Ok(connections.iter().any(|p| p == connection_path))
+    }
+
 
     /// Connect to the given SSID with the given credentials.
     /// First tries to find a wifi connection if "hw" is set or "overwrite_same_ssid_connection" is true.
@@ -276,8 +303,11 @@ impl NetworkBackend {
             }));
         } else {
             use connection_nm::Connection;
-            let p = nonblock::Proxy::new(NM_BUSNAME, connection_path, Duration::from_secs(5), self.conn.clone());
-            p.delete().await?;
+            let p = nonblock::Proxy::new(NM_BUSNAME, connection_path.clone(),Duration::from_secs(5), self.conn.clone());
+            if self.connection_exists(&connection_path).await? {
+                info!("Connection with path {} still existed, deleted", connection_path);
+                p.delete().await?;
+            }
             return Ok(None);
         }
     }
@@ -322,7 +352,7 @@ impl NetworkBackend {
         let p = nonblock::Proxy::new(NM_BUSNAME, self.wifi_device_path.clone(), Duration::from_secs(5), self.conn.clone());
 
         let connections = {
-            use device::DeviceWireless;
+            use device_wireless::DeviceWireless;
             if timeout.as_secs() > 0 {
                 self.scan_networks().await?;
             }

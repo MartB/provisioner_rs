@@ -28,10 +28,11 @@ impl BytePacketBuffer {
     }
 
     pub fn set_size(&mut self, size: usize) -> Result<()> {
-        if size >= self.buf.len() {
+        if size > self.buf.len() {
             return Err(Error::new(ErrorKind::InvalidInput, "End of buffer"));
         }
         self.size = size;
+        self.pos = 0;
         Ok(())
     }
 
@@ -69,10 +70,10 @@ impl BytePacketBuffer {
     }
 
     pub fn get_range(&mut self, start: usize, len: usize) -> Result<&[u8]> {
-        if start + len >= self.size {
+        if start + len > self.size {
             return Err(Error::new(ErrorKind::InvalidInput, "End of buffer"));
         }
-        Ok(&self.buf[start..start + len as usize])
+        Ok(&self.buf[start..start + len])
     }
 
     pub fn read_u16(&mut self) -> Result<u16> {

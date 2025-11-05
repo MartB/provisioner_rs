@@ -57,6 +57,7 @@ impl<'a> Portal<'a> {
             SocketAddrV4::new(config.gateway.clone(), config.listening_port),
             nm.clone(),
             config.get_ui_directory(),
+            true,
         );
 
         let mut state = http_server.state.lock().expect("Lock http_state mutex for portal");
@@ -67,16 +68,10 @@ impl<'a> Portal<'a> {
 
         let (mut dns_server, dns_exit) =
             dns_server::CaptiveDnsServer::new(SocketAddrV4::new(config.gateway.clone(), config.dns_port));
-        let (mut dhcp_server, dhcp_exit) =
-            dhcp_server::DHCPServer::new(SocketAddrV4::new(config.gateway.clone(), config.dhcp_port));
+      
 
         tokio::spawn(async move {
             if let Err(e) = dns_server.run().await {
-                error!("{}", e);
-            }
-        });
-        tokio::spawn(async move {
-            if let Err(e) = dhcp_server.run().await {
                 error!("{}", e);
             }
         });
@@ -103,6 +98,16 @@ impl<'a> Portal<'a> {
                     };
                     http_server::update_network(http_state.clone(), event).await;
                 }
+            }
+        });
+
+        let nm_wifidev = nm.clone();
+        let (mut dhcp_server, dhcp_exit) =
+            dhcp_server::DHCPServer::new(SocketAddrV4::new(config.gateway.clone(), config.dhcp_port), nm_wifidev.interface_name);
+
+        tokio::spawn(async move {
+            if let Err(e) = dhcp_server.run().await {
+                error!("{}", e);
             }
         });
 

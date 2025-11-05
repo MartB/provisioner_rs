@@ -80,6 +80,7 @@ Network manager example output:
           'routes': []},
  'proxy': {}}
 */
+
 pub(crate) fn make_arguments_for_sta(
     ssid: SSID,
     password: String,
@@ -88,25 +89,25 @@ pub(crate) fn make_arguments_for_sta(
     uuid: &str,
 ) -> Result<HashMap<&'static str, VariantMap>, CaptivePortalError> {
     let mut settings: HashMap<&'static str, VariantMap> = HashMap::new();
-
+    
     let mut wireless: VariantMap = HashMap::new();
     add_val(&mut wireless, "ssid", ssid.as_bytes().to_owned());
-    add_str(&mut wireless, "band", "bg");
-    add_val(&mut wireless, "hidden", false);
+    add_val(&mut wireless, "powersave", 2);
     add_str(&mut wireless, "mode", "ap");
+    settings.insert("802-11-wireless", wireless);
+    
     if password.len() > 0 {
         verify_password(&password)?;
-        add_str(&mut wireless, "security", "802-11-wireless-security");
-
         let mut security: VariantMap = HashMap::new();
         add_str(&mut security, "key-mgmt", "wpa-psk");
         add_str(&mut security, "psk", &password);
-
+        settings.insert("802-11-wireless-security", security);
+    } else {
+        let mut security: VariantMap = HashMap::new();
+        add_str(&mut security, "key-mgmt", "owe");
         settings.insert("802-11-wireless-security", security);
     }
-    settings.insert("802-11-wireless", wireless);
-
-    // See https://developer.gnome.org/NetworkManager/stable/nm-settings.html
+    
     let mut connection: VariantMap = HashMap::new();
     add_str(&mut connection, "id", "Hotspot");
     add_str(&mut connection, "interface-name", interface);
@@ -114,11 +115,10 @@ pub(crate) fn make_arguments_for_sta(
     add_str(&mut connection, "type", "802-11-wireless");
     add_val(&mut connection, "autoconnect", false);
     settings.insert("connection", connection);
-
+    
     let mut ipv4: VariantMap = HashMap::new();
     if let Some(address) = address {
         add_str(&mut ipv4, "method", "manual");
-
         let mut addr_map: HashMap<String, Variant<Box<dyn RefArg>>> = HashMap::new();
         addr_map.insert("address".to_owned(), Variant(Box::new(format!("{}", address))));
         addr_map.insert("prefix".to_owned(), Variant(Box::new(24_u32)));
@@ -127,12 +127,12 @@ pub(crate) fn make_arguments_for_sta(
         add_str(&mut ipv4, "method", "shared");
     }
     settings.insert("ipv4", ipv4);
-
+    
     Ok(settings)
 }
 
 /// The connection should be temporary only, until explicitly saved.
-pub(crate) fn make_options_for_ap() -> HashMap<&'static str, Variant<Box<dyn RefArg>>> {
+pub(crate) fn make_options_for_ap() -> HashMap<String, Variant<Box<dyn RefArg>>> {
     let mut options = HashMap::new();
     // * persist: A string value of either "disk" (default), "memory" or "volatile".
     // If "memory" is passed, the connection will not be saved to disk.
@@ -141,28 +141,27 @@ pub(crate) fn make_options_for_ap() -> HashMap<&'static str, Variant<Box<dyn Ref
     options
 }
 
-pub(crate) fn make_arguments_for_ap<T: Eq + std::hash::Hash + std::convert::From<&'static str>>(
+// Change the return type
+pub(crate) fn make_arguments_for_ap(
     ssid: &SSID,
     credentials: AccessPointCredentials,
     old_connection: Option<WiFiConnectionSettings>,
-) -> Result<HashMap<T, VariantMap>, CaptivePortalError> {
-    let mut settings: HashMap<T, VariantMap> = HashMap::new();
-
-    let mut wireless: VariantMap = HashMap::new();
+) -> Result<HashMap<&'static str, HashMap<String, Variant<Box<dyn RefArg + 'static>>>>, CaptivePortalError> {
+    let mut settings: HashMap<&'static str, HashMap<String, Variant<Box<dyn RefArg + 'static>>>> = HashMap::new();
+    
+    let mut wireless: HashMap<String, Variant<Box<dyn RefArg + 'static>>> = HashMap::new();
     add_val(&mut wireless, "ssid", ssid.as_bytes().to_owned());
-    settings.insert("802-11-wireless".into(), wireless);
-
-    let mut connection: VariantMap = HashMap::new();
-    // See https://developer.gnome.org/NetworkManager/stable/nm-settings.html
+    settings.insert("802-11-wireless", wireless);
+    
+    let mut connection: HashMap<String, Variant<Box<dyn RefArg + 'static>>> = HashMap::new();
     add_val(&mut connection, "autoconnect", true);
     if let Some(old_connection) = old_connection {
         add_val(&mut connection, "id", old_connection.id);
         add_val(&mut connection, "uuid", old_connection.uuid);
     }
-    settings.insert("connection".into(), connection);
-
+    settings.insert("connection", connection);
+    
     prepare_wifi_security_settings(&credentials, &mut settings)?;
-
     Ok(settings)
 }
 
@@ -304,19 +303,20 @@ pub(crate) async fn get_connection_settings(
 }
 
 /// Dbus library helper type
-pub(crate) type VariantMap = HashMap<&'static str, Variant<Box<dyn RefArg>>>;
-pub(crate) type VariantMapNested = HashMap<&'static str, HashMap<&'static str, Variant<Box<dyn RefArg>>>>;
+pub(crate) type VariantMap = HashMap<String, Variant<Box<dyn RefArg + 'static>>>;
+pub(crate) type VariantMapNested = HashMap<&'static str, HashMap<String, Variant<Box<dyn RefArg + 'static>>>>;
 
-pub(crate) fn add_val<V>(map: &mut VariantMap, key: &'static str, value: V)
-where
-    V: RefArg + 'static,
-{
-    map.insert(key, Variant(Box::new(value)));
+fn add_val<V: RefArg + 'static>(
+    map: &mut HashMap<String, Variant<Box<dyn RefArg + 'static>>>,
+    key: &str,  // Changed from &str
+    value: V
+) {
+    map.insert(key.to_string(), Variant(Box::new(value)));
 }
 
-pub(crate) fn add_str<V>(map: &mut VariantMap, key: &'static str, value: V)
+pub(crate) fn add_str<V>(__map__: &mut VariantMap, key: &'static str, value: V)
 where
     V: Into<String>,
 {
-    map.insert(key, Variant(Box::new(value.into())));
+    __map__.insert(key.to_string(), Variant(Box::new(value.into())));  // Changed: key.to_string()
 }

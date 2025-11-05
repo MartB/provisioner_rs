@@ -19,7 +19,7 @@ pub struct Config {
         short,
         long = "portal-passphrase",
         env = "PORTAL_PASSPHRASE",
-        default_value = "wificonnect"
+        default_value = ""
     )]
     pub passphrase: String,
 

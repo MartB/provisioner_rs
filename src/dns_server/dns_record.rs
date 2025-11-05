@@ -74,27 +74,19 @@ impl DnsRecord {
                 Ok(DnsRecord::A { domain, addr, ttl })
             },
             QueryType::AAAA => {
-                let raw_addr1 = buffer.read_u32()?;
-                let raw_addr2 = buffer.read_u32()?;
-                let raw_addr3 = buffer.read_u32()?;
-                let raw_addr4 = buffer.read_u32()?;
                 let addr = Ipv6Addr::new(
-                    ((raw_addr1 >> 16) & 0xFFFF) as u16,
-                    ((raw_addr1 >> 0) & 0xFFFF) as u16,
-                    ((raw_addr2 >> 16) & 0xFFFF) as u16,
-                    ((raw_addr2 >> 0) & 0xFFFF) as u16,
-                    ((raw_addr3 >> 16) & 0xFFFF) as u16,
-                    ((raw_addr3 >> 0) & 0xFFFF) as u16,
-                    ((raw_addr4 >> 16) & 0xFFFF) as u16,
-                    ((raw_addr4 >> 0) & 0xFFFF) as u16,
+                    buffer.read_u16()?,
+                    buffer.read_u16()?,
+                    buffer.read_u16()?,
+                    buffer.read_u16()?,
+                    buffer.read_u16()?,
+                    buffer.read_u16()?,
+                    buffer.read_u16()?,
+                    buffer.read_u16()?,
                 );
 
-                Ok(DnsRecord::AAAA {
-                    domain: domain,
-                    addr: addr,
-                    ttl: ttl,
-                })
-            },
+                Ok(DnsRecord::AAAA { domain, addr, ttl })
+            }
             QueryType::NS => {
                 let mut ns = String::new();
                 buffer.read_qname(&mut ns)?;

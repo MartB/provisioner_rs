@@ -122,12 +122,12 @@ impl From<u32> for ConnectionState {
 /// for a new connection. Nowadays it can be expected that every WiFi adapter
 /// is capable of WPA2 and WPA Enterprise.
 pub enum Security {
-    /// An open network
     NONE,
-    // Do not use WEP for new connections! Do not connect to an access point using WEP!
+    OWE,
     WEP,
     WPA,
     WPA2,
+    WPA3,
     ENTERPRISE,
 }
 
@@ -135,9 +135,12 @@ impl Security {
     pub fn as_str(&self) -> &'static str {
         match self {
             Security::NONE => "none",
+            Security::OWE => "owe",
             Security::ENTERPRISE => "enterprise",
             Security::WEP => "wep",
-            Security::WPA | Security::WPA2 => "wpa",
+            Security::WPA => "wpa",
+            Security::WPA2 => "wpa2",
+            Security::WPA3 => "wpa3",
         }
     }
 }
@@ -150,7 +153,9 @@ impl TryFrom<String> for Security {
             "enterprise" => Ok(Security::ENTERPRISE),
             "wpa" => Ok(Security::WPA),
             "wpa2" => Ok(Security::WPA2),
+            "wpa3" => Ok(Security::WPA3),
             "wep" => Ok(Security::WEP),
+            "owe" => Ok(Security::OWE),
             "open" | "" => Ok(Security::NONE),
             _ => Err(CaptivePortalError::Generic(format!(
                 "Expected an encryption mode. Got: {}",
@@ -180,8 +185,8 @@ pub fn credentials_from_data(
             identity: identity.ok_or(CaptivePortalError::NoSharedKeyProvided)?,
             passphrase,
         }),
-        Security::WPA | Security::WPA2 => Ok(AccessPointCredentials::Wpa { passphrase }),
+        Security::WPA | Security::WPA2 | Security::WPA3 => Ok(AccessPointCredentials::Wpa { passphrase }),
         Security::WEP => Ok(AccessPointCredentials::Wep { passphrase }),
-        Security::NONE => Ok(AccessPointCredentials::None),
+        Security::NONE | Security::OWE => Ok(AccessPointCredentials::None),
     }
 }

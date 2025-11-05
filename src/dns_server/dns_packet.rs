@@ -1,5 +1,4 @@
 //! A DNS Packet (which contains DNS Records and a DNS Header) and its encoding and decoding
-
 use super::byte_buffer::BytePacketBuffer;
 use super::dns_header::DnsHeader;
 use super::dns_query::{DnsQuery, QueryType};
@@ -27,11 +26,10 @@ impl DnsPacket {
 
     pub fn from_buffer(buffer: &mut BytePacketBuffer) -> Result<DnsPacket, std::io::Error> {
         let mut result = DnsPacket::new();
-        result.header.read(buffer)?;
+        result.header = DnsHeader::read(buffer)?;
 
         for _ in 0..result.header.questions {
-            let mut question = DnsQuery::new("".to_string(), QueryType::UNKNOWN(0));
-            question.read(buffer)?;
+            let question = DnsQuery::read(buffer)?;
             result.questions.push(question);
         }
 
@@ -39,10 +37,12 @@ impl DnsPacket {
             let rec = DnsRecord::read(buffer)?;
             result.answers.push(rec);
         }
+
         for _ in 0..result.header.authoritative_entries {
             let rec = DnsRecord::read(buffer)?;
             result.authorities.push(rec);
         }
+
         for _ in 0..result.header.resource_entries {
             let rec = DnsRecord::read(buffer)?;
             result.resources.push(rec);
@@ -62,12 +62,15 @@ impl DnsPacket {
         for question in &self.questions {
             question.write(buffer)?;
         }
+
         for rec in &self.answers {
             rec.write(buffer)?;
         }
+
         for rec in &self.authorities {
             rec.write(buffer)?;
         }
+
         for rec in &self.resources {
             rec.write(buffer)?;
         }

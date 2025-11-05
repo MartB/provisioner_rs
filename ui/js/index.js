@@ -46,7 +46,7 @@ function entrySelected(selected, network) {
         submit_button.disabled = ssid_input.value.length === 0 || passphrase_input.value.length === 0;
         document.querySelector('#identity-group').classList.remove("hide");
         document.querySelector('#identity').classList.remove("hide");
-    } else if (network.security === 'wpa' || network.security === 'wep') {
+    } else if (network.security.startsWith("wpa") || network.security === 'wep') {
         submit_button.disabled = ssid_input.value.length === 0 || passphrase_input.value.length === 0;
         document.querySelector('#passphrase-group').classList.remove("hide");
         document.querySelector('#passphrase').classList.remove("hide");
@@ -100,12 +100,12 @@ function createOption(id, network) {
     strength.title = "Signal: " + network.strength + "%";
     strength.classList.add("waveStrength-" + Math.floor((network.strength + 10) * 4 / 100));
 
-    const freq = network.frequency > 5000 ? "5 Ghz" : "2 Ghz";
+    const freq = network.frequency > 5000 ? "5G" : "2G";
     const label = option.querySelector(".target_name");
     label.innerHTML = network.ssid;
 
     const subtitle = option.querySelector(".target_subtitle");
-    subtitle.innerHTML = "Signal: " + network.strength + "% - " + freq;
+    subtitle.innerHTML = "Signal: " + network.strength + "% - " + freq + " - " + network.security;
 
     const encrypted = option.querySelector(".encrypted");
     if (network.security !== "wpa" && network.security !== "enterprise" && network.security !== "wep")

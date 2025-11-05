@@ -5,6 +5,7 @@ use std::net::Ipv4Addr;
 use super::wifi_settings::{self, VariantMap, VariantMapNested, WifiConnectionMode};
 use super::{NetworkBackend, HOTSPOT_UUID, IN_MEMORY_ONLY, NM_BUSNAME, NM_PATH, NM_SETTINGS_PATH, VOLATILE_FLAG};
 use crate::dbus_tokio::SignalStream;
+use crate::network_backend::CONNECTION2_IN_MEMORY_ONLY;
 use crate::network_interface::{ActiveConnection, ConnectionState, SSID};
 use crate::CaptivePortalError;
 use dbus::message::SignalArgs;
@@ -77,17 +78,8 @@ impl NetworkBackend {
                 wifi_settings::make_arguments_for_sta(ssid, password, address, &self.interface_name, HOTSPOT_UUID)?;
             let p = nonblock::Proxy::new(NM_BUSNAME, NM_SETTINGS_PATH, Duration::from_secs(5), self.conn.clone());
             use super::generated::connections::Settings;
-            // We want the dbus nm api AddConnection2 here, but that's not yet available everywhere as of Oct 2019.
-            // Instead we first add the connection and then use Update2.
-            let connection_path = p.add_connection(settings).await?;
-
-            use super::generated::connection_nm::Connection;
-            let p = nonblock::Proxy::new(NM_BUSNAME, connection_path.clone(), Duration::from_secs(5), self.conn.clone());
-            // Do not set volatile here! volatile would immediately delete the connection.
-            // Settings: Provide an empty array, to use the current settings.
-            p.update2(VariantMapNested::new(), IN_MEMORY_ONLY, VariantMap::new())
-                .await?;
-            connection_path
+            let connection_path = p.add_connection2(settings, CONNECTION2_IN_MEMORY_ONLY, VariantMap::new()).await?;
+            connection_path.0
         };
 
         info!("Starting hotspot ...");

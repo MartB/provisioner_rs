@@ -1,6 +1,6 @@
-pub struct DhcpOption<'a> {
+pub struct DhcpOption {
     pub code: u8,
-    pub data: &'a [u8],
+    pub data: Vec<u8>, // owns the bytes
 }
 
 // DHCP Options;
@@ -101,13 +101,15 @@ pub const CLIENT_ARCHITECTURE: u8 = 93;
 pub const TZ_POSIX_STRING: u8 = 100;
 pub const TZ_DATABASE_STRING: u8 = 101;
 
+pub const CAPTIVE_PORTAL: u8 = 114;
+
 pub const CLASSLESS_ROUTE_FORMAT: u8 = 121;
 
 use crate::CaptivePortalError;
 use core::fmt::Debug;
 use std::fmt::Formatter;
 
-impl<'a> Debug for DhcpOption<'a> {
+impl<'a> Debug for DhcpOption {
     /// Returns name of DHCP Option code
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         match title(self.code) {
@@ -218,6 +220,7 @@ pub fn title(code: u8) -> Option<&'static str> {
 
         TZ_POSIX_STRING => "TZ-POSIX String",
         TZ_DATABASE_STRING => "TZ-Database String",
+        CAPTIVE_PORTAL => "Captive Portal",
         CLASSLESS_ROUTE_FORMAT => "Classless Route Format",
 
         _ => return None,

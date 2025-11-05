@@ -52,7 +52,7 @@ pub(crate) async fn find_wifi_device(
         use super::generated::device::Device;
         let device_type = device_data.device_type().await?;
         if device_type == DeviceType::WiFi as u32 {
-            use super::generated::device::DeviceWireless;
+            use super::generated::device_wireless;
             let hw = device_data.hw_address().await?;
             info!("Wireless device found: {}", interface_name);
             return Ok(FindWifiDeviceResult {
@@ -70,7 +70,7 @@ pub(crate) async fn find_wifi_device(
         use super::generated::device::Device;
         let dtype = device_data.device_type().await?;
         if dtype == DeviceType::WiFi as u32 {
-            use super::generated::device::DeviceWireless;
+            use super::generated::device_wireless;
             let hw = device_data.hw_address().await?;
             let interface_name = device_data.interface().await?;
             info!("Wireless device on '{}'", &interface_name);
