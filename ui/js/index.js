@@ -46,7 +46,7 @@ function entrySelected(selected, network) {
         submit_button.disabled = ssid_input.value.length === 0 || passphrase_input.value.length === 0;
         document.querySelector('#identity-group').classList.remove("hide");
         document.querySelector('#identity').classList.remove("hide");
-    } else if (network.security.startsWith("wpa") || network.security === 'wep') {
+    } else if (network.security.startsWith("wpa")) {
         submit_button.disabled = ssid_input.value.length === 0 || passphrase_input.value.length === 0;
         document.querySelector('#passphrase-group').classList.remove("hide");
         document.querySelector('#passphrase').classList.remove("hide");
@@ -73,7 +73,7 @@ function entrySelected(selected, network) {
  * @param network.frequency {int} The frequency of the network in Mhz
  * @param network.ssid {string} The SSID
  * @param network.hw {string} The unique address (mac) of the wifi network
- * @param network.security {string} The security. May be "professional", "wpa", "wep", "open"
+ * @param network.security {string} The security. May be "enterprise", "wpa1,2,3", "open/owe"
  */
 function createOption(id, network) {
     let option = document.getElementById(id);
@@ -108,7 +108,7 @@ function createOption(id, network) {
     subtitle.innerHTML = "Signal: " + network.strength + "% - " + freq + " - " + network.security;
 
     const encrypted = option.querySelector(".encrypted");
-    if (network.security !== "wpa" && network.security !== "enterprise" && network.security !== "wep")
+    if (network.security !== "wpa" && network.security !== "enterprise")
         encrypted.classList.add("hide");
 
     if (is_new) selectBox.appendChild(option);

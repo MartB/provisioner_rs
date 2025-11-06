@@ -319,8 +319,7 @@ impl NetworkBackend {
     ) -> Result<WifiConnection, CaptivePortalError> {
         let ap_path = ap_path.into();
         let security = security::get_access_point_security(self.conn.clone(), &ap_path)
-            .await?
-            .as_str();
+            .await?;
         let access_point_data = nonblock::Proxy::new(NM_BUSNAME, ap_path, Duration::from_secs(5), self.conn.clone());
         use access_point::AccessPoint;
         let hw = access_point_data.hw_address().await?;

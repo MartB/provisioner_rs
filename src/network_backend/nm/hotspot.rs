@@ -3,7 +3,7 @@ use dbus::nonblock;
 use std::net::Ipv4Addr;
 
 use super::wifi_settings::{self, VariantMap, VariantMapNested, WifiConnectionMode};
-use super::{NetworkBackend, HOTSPOT_UUID, IN_MEMORY_ONLY, NM_BUSNAME, NM_PATH, NM_SETTINGS_PATH, VOLATILE_FLAG};
+use super::{NetworkBackend, HOTSPOT_UUID, NM_BUSNAME, NM_PATH, NM_SETTINGS_PATH, VOLATILE_FLAG};
 use crate::dbus_tokio::SignalStream;
 use crate::network_backend::CONNECTION2_IN_MEMORY_ONLY;
 use crate::network_interface::{ActiveConnection, ConnectionState, SSID};

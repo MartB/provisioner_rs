@@ -84,7 +84,7 @@ Opening any non encrypted web page will redirect to the captive portal as well.
 The captive portal provides the option to select a WiFi from a list
 or enter a SSID directly.
 If necessary a passphrase must be entered for the desired network.
-WEP, WPA2 and WPA2 Enterprise are supported.
+WPA2/3 and WPA2/3 Enterprise are supported.
 
 ### 4. Service Connects to WiFi Network
 

@@ -3,13 +3,12 @@
 use crate::config::Config;
 use crate::http_server::WifiConnectionRequest;
 use crate::network_backend::NetworkBackend;
-use crate::network_interface::credentials_from_data;
 use crate::utils::ctrl_c_or_future;
+use crate::validated_credentials_from_data;
 use crate::ConnectionState;
 use crate::NetworkManagerState;
-use crate::{ctrl_c_with_exit_handler, verify_password, CaptivePortalError};
+use crate::{ctrl_c_with_exit_handler, CaptivePortalError};
 use log::info;
-use std::convert::TryInto;
 use std::time::Duration;
 use tokio::time::timeout;
 
@@ -210,11 +209,7 @@ impl StateMachine {
                 let connection = nm
                     .connect_to(
                         network.ssid,
-                        credentials_from_data(
-                            network.passphrase.unwrap_or_default(),
-                            network.identity,
-                            network.mode.try_into()?,
-                        )?,
+                        validated_credentials_from_data(network.passphrase, network.identity, network.mode)?,
                         network.hw,
                         true,
                     )
@@ -261,10 +256,8 @@ fn update_portal_info_via_file(config: &mut Config) {
         match (pwd_res, ssid_res) {
             (Ok(_), Ok(_)) => {
                 let pwd = pwd.trim_end();
-                if verify_password(pwd).is_ok() {
-                    info!("Updated portal password via file");
-                    config.passphrase = pwd.to_owned();
-                }
+                info!("Updated portal password via file");
+                config.passphrase = pwd.to_owned();
                 if ssid.len() > 3 {
                     let ssid = ssid.trim_end();
                     info!("Updated portal ssid via file: {}", ssid);

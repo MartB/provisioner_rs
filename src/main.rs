@@ -1,5 +1,6 @@
 #![cfg_attr(feature = "external_doc", feature(external_doc))]
 #![cfg_attr(feature = "external_doc", doc(include = "../readme.md"))]
+#![deny(unused_extern_crates)]
 
 #[macro_use]
 extern crate log;
@@ -68,10 +69,6 @@ async fn main() {
 
 async fn main_inner() -> Result<(), Box<dyn std::error::Error>> {
     let config: config::Config = config::Config::from_args();
-
-    if config.passphrase.len() > 0 {
-        verify_password(&config.passphrase)?;
-    }
 
     test_udp(SocketAddrV4::new(config.gateway, config.dns_port), "DNS Server").await?;
     test_udp(SocketAddrV4::new(config.gateway, config.dhcp_port), "DHCP Server").await?;

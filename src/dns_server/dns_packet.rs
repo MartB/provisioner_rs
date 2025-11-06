@@ -1,7 +1,7 @@
 //! A DNS Packet (which contains DNS Records and a DNS Header) and its encoding and decoding
 use super::byte_buffer::BytePacketBuffer;
 use super::dns_header::DnsHeader;
-use super::dns_query::{DnsQuery, QueryType};
+use super::dns_query::DnsQuery;
 use super::dns_record::DnsRecord;
 
 #[derive(Clone, Debug)]

@@ -5,7 +5,6 @@ use dbus::message::SignalArgs;
 use futures_util::stream::select;
 use futures_util::stream::StreamExt;
 
-use super::device;
 use crate::dbus_tokio::SignalStream;
 use crate::network_backend::nm::generated::device_wireless;
 use crate::network_backend::nm::generated::device_wireless::{DeviceWirelessAccessPointAdded, DeviceWirelessAccessPointRemoved};

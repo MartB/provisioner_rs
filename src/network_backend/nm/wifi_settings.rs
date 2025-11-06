@@ -7,8 +7,7 @@
 
 use super::NM_BUSNAME;
 use crate::network_interface::{AccessPointCredentials, SSID};
-use crate::utils::verify_password;
-use crate::CaptivePortalError;
+use crate::{CaptivePortalError, PassphraseType};
 
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
@@ -17,8 +16,6 @@ use std::sync::Arc;
 use dbus::arg::{RefArg, Variant};
 use dbus::{nonblock, nonblock::SyncConnection};
 use std::time::Duration;
-
-const NM_WEP_KEY_TYPE_PASSPHRASE: u8 = 2;
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum WifiConnectionMode {
@@ -89,25 +86,27 @@ pub(crate) fn make_arguments_for_sta(
     uuid: &str,
 ) -> Result<HashMap<&'static str, VariantMap>, CaptivePortalError> {
     let mut settings: HashMap<&'static str, VariantMap> = HashMap::new();
-    
+
     let mut wireless: VariantMap = HashMap::new();
     add_val(&mut wireless, "ssid", ssid.as_bytes().to_owned());
     add_val(&mut wireless, "powersave", 2);
     add_str(&mut wireless, "mode", "ap");
     settings.insert("802-11-wireless", wireless);
-    
+
+    let mut security: VariantMap = HashMap::new();
     if password.len() > 0 {
-        verify_password(&password)?;
-        let mut security: VariantMap = HashMap::new();
+        // Mixed mode wpa2+wpa3 is a sane default
         add_str(&mut security, "key-mgmt", "wpa-psk");
         add_str(&mut security, "psk", &password);
-        settings.insert("802-11-wireless-security", security);
     } else {
-        let mut security: VariantMap = HashMap::new();
+        // Try to use enhanced open with opportunistic encryption (wpa3) if no passphrase is set
         add_str(&mut security, "key-mgmt", "owe");
-        settings.insert("802-11-wireless-security", security);
     }
-    
+
+    // Disable outdated tkip
+    add_str_array(&mut security, "pairwise", &["ccmp"]);
+    settings.insert("802-11-wireless-security", security);
+
     let mut connection: VariantMap = HashMap::new();
     add_str(&mut connection, "id", "Hotspot");
     add_str(&mut connection, "interface-name", interface);
@@ -115,7 +114,7 @@ pub(crate) fn make_arguments_for_sta(
     add_str(&mut connection, "type", "802-11-wireless");
     add_val(&mut connection, "autoconnect", false);
     settings.insert("connection", connection);
-    
+
     let mut ipv4: VariantMap = HashMap::new();
     if let Some(address) = address {
         add_str(&mut ipv4, "method", "manual");
@@ -127,7 +126,12 @@ pub(crate) fn make_arguments_for_sta(
         add_str(&mut ipv4, "method", "shared");
     }
     settings.insert("ipv4", ipv4);
-    
+
+    // Disable IPv6
+    let mut ipv6: VariantMap = HashMap::new();
+    add_str(&mut ipv6, "method", "ignore");  // "ignore" tells NetworkManager to not configure IPv6
+    settings.insert("ipv6", ipv6);
+
     Ok(settings)
 }
 
@@ -148,11 +152,11 @@ pub(crate) fn make_arguments_for_ap(
     old_connection: Option<WiFiConnectionSettings>,
 ) -> Result<HashMap<&'static str, HashMap<String, Variant<Box<dyn RefArg + 'static>>>>, CaptivePortalError> {
     let mut settings: HashMap<&'static str, HashMap<String, Variant<Box<dyn RefArg + 'static>>>> = HashMap::new();
-    
+
     let mut wireless: HashMap<String, Variant<Box<dyn RefArg + 'static>>> = HashMap::new();
     add_val(&mut wireless, "ssid", ssid.as_bytes().to_owned());
     settings.insert("802-11-wireless", wireless);
-    
+
     let mut connection: HashMap<String, Variant<Box<dyn RefArg + 'static>>> = HashMap::new();
     add_val(&mut connection, "autoconnect", true);
     if let Some(old_connection) = old_connection {
@@ -160,9 +164,18 @@ pub(crate) fn make_arguments_for_ap(
         add_val(&mut connection, "uuid", old_connection.uuid);
     }
     settings.insert("connection", connection);
-    
+
     prepare_wifi_security_settings(&credentials, &mut settings)?;
     Ok(settings)
+}
+
+impl PassphraseType {
+    pub fn key_mgmt(&self) -> &'static str {
+        match self {
+            PassphraseType::Psk => "wpa-psk",
+            PassphraseType::Sae => "sae",
+        }
+    }
 }
 
 /// Adds necessary entries to the given settings map.
@@ -172,20 +185,13 @@ pub(crate) fn prepare_wifi_security_settings<T: Eq + std::hash::Hash + std::conv
     settings: &mut HashMap<T, VariantMap>,
 ) -> Result<(), CaptivePortalError> {
     match *credentials {
-        AccessPointCredentials::Wep { ref passphrase } => {
-            verify_password(&passphrase)?;
+        AccessPointCredentials::Passphrase {
+            ref passphrase,
+            ref kind,
+        } => {
             let mut security_settings: VariantMap = HashMap::new();
 
-            add_val(&mut security_settings, "wep-key-type", NM_WEP_KEY_TYPE_PASSPHRASE);
-            add_val(&mut security_settings, "wep-key0", passphrase.clone());
-
-            settings.insert("802-11-wireless-security".into(), security_settings);
-        },
-        AccessPointCredentials::Wpa { ref passphrase } => {
-            verify_password(&passphrase)?;
-            let mut security_settings: VariantMap = HashMap::new();
-
-            add_str(&mut security_settings, "key-mgmt", "wpa-psk");
+            add_str(&mut security_settings, "key-mgmt", kind.key_mgmt());
             add_val(&mut security_settings, "psk", passphrase.clone());
 
             settings.insert("802-11-wireless-security".into(), security_settings);
@@ -194,15 +200,17 @@ pub(crate) fn prepare_wifi_security_settings<T: Eq + std::hash::Hash + std::conv
             ref identity,
             ref passphrase,
         } => {
-            verify_password(&passphrase)?;
             let mut security_settings: VariantMap = HashMap::new();
 
+            // fixme this does not support high security wpa-eap-suite-b-192
             add_str(&mut security_settings, "key-mgmt", "wpa-eap");
 
             let mut eap: VariantMap = HashMap::new();
-            add_val(&mut eap, "eap", vec!["peap".to_string()]);
             add_str(&mut eap, "identity", identity as &str);
             add_str(&mut eap, "password", passphrase as &str);
+
+            // fixme these should not be hardcoded!
+            add_val(&mut eap, "eap", vec!["peap".to_string()]);
             add_str(&mut eap, "phase2-auth", "mschapv2");
 
             settings.insert("802-11-wireless-security".into(), security_settings);
@@ -256,7 +264,12 @@ pub(crate) async fn get_connection_settings(
 ) -> Result<Option<WiFiConnectionSettings>, CaptivePortalError> {
     // The api consumer might hand us an active connection instead of a regular one. If so, determine the connection path
     // and overwrite the proxy.
-    let mut p = nonblock::Proxy::new(NM_BUSNAME, connection_path.clone(), Duration::from_secs(5), conn.clone());
+    let mut p = nonblock::Proxy::new(
+        NM_BUSNAME,
+        connection_path.clone(),
+        Duration::from_secs(5),
+        conn.clone(),
+    );
     if connection_path.clone().to_string().contains("ActiveConnection") {
         use super::generated::connection_active::ConnectionActive;
         let path = p.connection().await?;
@@ -308,8 +321,8 @@ pub(crate) type VariantMapNested = HashMap<&'static str, HashMap<String, Variant
 
 fn add_val<V: RefArg + 'static>(
     map: &mut HashMap<String, Variant<Box<dyn RefArg + 'static>>>,
-    key: &str,  // Changed from &str
-    value: V
+    key: &str, // Changed from &str
+    value: V,
 ) {
     map.insert(key.to_string(), Variant(Box::new(value)));
 }
@@ -318,5 +331,13 @@ pub(crate) fn add_str<V>(__map__: &mut VariantMap, key: &'static str, value: V)
 where
     V: Into<String>,
 {
-    __map__.insert(key.to_string(), Variant(Box::new(value.into())));  // Changed: key.to_string()
+    __map__.insert(key.to_string(), Variant(Box::new(value.into()))); // Changed: key.to_string()
+}
+
+pub(crate) fn add_str_array<V>(__map__: &mut VariantMap, key: &'static str, values: &[V])
+where
+    V: AsRef<str>,
+{
+    let vec_of_strings: Vec<String> = values.iter().map(|v| v.as_ref().to_string()).collect();
+    __map__.insert(key.to_string(), Variant(Box::new(vec_of_strings)));
 }

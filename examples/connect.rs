@@ -2,7 +2,7 @@ pub mod shared;
 
 use structopt::StructOpt;
 
-use wifi_captive::{credentials_from_data, NetworkBackend, Security};
+use wifi_captive::{validated_credentials_from_data, NetworkBackend, Security};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -12,7 +12,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = manager
         .connect_to(
             config.ssid,
-            credentials_from_data(config.passphrase, None, Security::WPA2)?,
+            validated_credentials_from_data(Some(config.passphrase), None, Security::Wpa2)?,
             None,
             true,
         )

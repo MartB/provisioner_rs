@@ -12,6 +12,8 @@ use std::collections::HashMap;
 use std::ops::Add;
 use std::time::{Duration, Instant};
 
+use crate::CaptivePortalError;
+
 /// Converts u32 to 4 bytes (Big endian)
 #[macro_export]
 macro_rules! u32_bytes {
@@ -212,7 +214,7 @@ impl DHCPServer {
         in_packet: packet::Packet,
         sender: &mut Sender,
         socket: &mut tokio::net::UdpSocket,
-    ) -> Result<usize, std::io::Error> {
+    ) -> Result<usize, CaptivePortalError> {
         info!(
             "DISCOVER from {:?}, requested IP: {:?}",
             in_packet.chaddr,
@@ -286,7 +288,7 @@ impl DHCPServer {
         in_packet: packet::Packet,
         sender: &mut Sender,
         socket: &mut tokio::net::UdpSocket,
-    ) -> Result<usize, std::io::Error> {
+    ) -> Result<usize, CaptivePortalError> {
         // Ignore requests to alternative DHCP server
         if !self.for_this_server(&in_packet) {
             return Ok(0);
@@ -398,7 +400,7 @@ async fn reply(
     offer_ip: [u8; 4],
     sender: &mut Sender,
     socket: &mut tokio::net::UdpSocket,
-) -> std::io::Result<usize> {
+) -> Result<usize, CaptivePortalError> {
     let ciaddr = match msg_type {
         MessageType::Nak => [0, 0, 0, 0],
         _ => req_packet.ciaddr,
@@ -440,16 +442,7 @@ async fn reply(
     }
 
     info!("Sending DHCP to {} (offer IP: {:?})", addr, offer_ip);
-    match socket.send_to(p.encode(sender.out_buf.as_mut()), &addr).await {
-        Ok(n) => {
-            info!("Sent {} bytes", n);
-            Ok(n)
-        },
-        Err(e) => {
-            error!("Failed to send DHCP reply: {}", e);
-            Err(e)
-        },
-    }
+    Ok(socket.send_to(p.encode(sender.out_buf.as_mut())?, &addr).await?)
 }
 
 #[cfg(test)]
@@ -502,7 +495,7 @@ mod tests {
                 }, // 1 per option
             ],
         };
-        let d = { p.encode(vec.as_mut()).len() };
+        let d = { p.encode(vec.as_mut()).expect("self-crafted dhcp test encodes correctly").len() };
         vec.truncate(d);
         vec
     }
@@ -541,7 +534,7 @@ mod tests {
                 }, // 4 octets
             ],
         };
-        let d = { p.encode(vec.as_mut()).len() };
+        let d = { p.encode(vec.as_mut()).expect("self crafted dhcp request should encode correctly").len() };
         vec.truncate(d);
         vec
     }

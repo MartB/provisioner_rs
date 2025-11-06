@@ -8,27 +8,9 @@ use tokio::time::Sleep;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::task::{self, Poll};
 use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::signal::ctrl_c;
-
-/// A wifi password must be between 8 and 32 characters
-pub fn verify_password(password: &str) -> Result<(), CaptivePortalError> {
-    if password.len() < 8 {
-        Err(CaptivePortalError::InvalidSharedKey(format!(
-            "Password length should be at least 8 characters: {} len",
-            password.len()
-        )))
-    } else if password.len() > 32 {
-        Err(CaptivePortalError::InvalidSharedKey(format!(
-            "Password length should not exceed 64: {} len",
-            password.len()
-        )))
-    } else {
-        Ok(())
-    }
-}
 
 /// Takes an optional field member of the portal and sets the optional to None.
 ///
@@ -164,34 +146,6 @@ pub struct Timeout<T, DROP> {
 //    }
 //}
 
-impl<T: Future, DROP: Sized> Future for Timeout<T, DROP> {
-    type Output = T::Output;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<Self::Output> {
-        // First, try polling the future
-
-        // Safety: we never move `self.value`
-        let p = unsafe { self.as_mut().map_unchecked_mut(|me| &mut me.value) };
-        if let Poll::Ready(v) = p.poll(cx) {
-            return Poll::Ready(v);
-        }
-
-        // Now check the timer and call the exit handler if necessary
-        // Safety: X_X!
-        if self.exit_handler.is_some() {
-            let delay: Pin<&mut Sleep> = unsafe { self.as_mut().map_unchecked_mut(|me| &mut me.delay) };
-            if let Poll::Ready(()) = delay.poll(cx) {
-                unsafe {
-                    self.as_mut().map_unchecked_mut(|me| {
-                        me.exit_handler.take();
-                        &mut me.exit_handler
-                    });
-                }
-            }
-        }
-        Poll::Pending
-    }
-}
 
 pub trait FutureWithTimeout: Future {
     fn timeout<DROP: Sized>(self, timeout: Duration, exit_handler: DROP) -> Timeout<Self, DROP>

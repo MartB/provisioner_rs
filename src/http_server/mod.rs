@@ -6,6 +6,7 @@
 //! *NetworkManagerEvent*, *WifiConnections* and *WifiConnectionEvent* structs
 //! of the network manager module.
 //!
+use http_body_util::Empty;
 use http_body_util::{combinators::BoxBody, BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::header::HeaderValue;
@@ -15,7 +16,6 @@ use hyper_util::rt::TokioIo;
 use hyper_util::server::conn::auto::Builder;
 use rustls::ServerConfig;
 use serde::{Deserialize, Serialize};
-use std::convert::Infallible;
 use std::net::{SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -24,8 +24,10 @@ use tokio::net::TcpListener;
 use tokio::time::sleep;
 use tokio_rustls::TlsAcceptor;
 
+use crate::{network_interface, Security};
 use futures_util::future::try_select;
 use futures_util::future::Either;
+use validator::{Validate, ValidationError};
 
 use super::errors::CaptivePortalError;
 use super::network_backend::NetworkBackend;
@@ -92,13 +94,23 @@ fn load_tls_config() -> Result<Arc<ServerConfig>, CaptivePortalError> {
     Ok(Arc::new(config))
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Debug, Validate)]
+#[validate(schema(function = "validate_wifi_request"))]
 pub struct WifiConnectionRequest {
-    pub mode: String,
+    #[validate(length(min = 1, max = 32))]
     pub ssid: String,
+
+    pub mode: Security,
+
     pub identity: Option<String>,
     pub passphrase: Option<String>,
+
     pub hw: Option<String>,
+}
+
+fn validate_wifi_request(request: &WifiConnectionRequest) -> Result<(), ValidationError> {
+    network_interface::validate_credentials(&request.passphrase, &request.identity, request.mode)
+        .map_err(|e| ValidationError::new("credentials").with_message(e.to_string().into()))
 }
 
 pub struct HttpServer {
@@ -151,33 +163,42 @@ async fn http_router(
     ui_path: PathBuf,
     req: Request<Incoming>,
     src: SocketAddr,
-    use_https: bool,
-) -> Result<Response<BoxBody<Bytes, std::io::Error>>, CaptivePortalError> {
-    let mut response = Response::new(Full::new(Bytes::new()).map_err(|never| match never {}).boxed());
-
+) -> Result<Response<BoxBody<Bytes, hyper::Error>>, CaptivePortalError> {
     if req.method() == Method::POST {
         match req.uri().path() {
             "/connect" => {
-                // Body is a stream of chunks of bytes.
-                let body = req.into_body();
-                let collected = body.collect().await?;
-                let output = collected.to_bytes();
+                let body = req.collect().await?.to_bytes();
+                let parsed: WifiConnectionRequest = serde_json::from_slice(&body)?;
 
-                let parsed: WifiConnectionRequest = serde_json::from_slice(&output[..])?;
-                let mut state = state.lock().expect("http state mutex lock");
-                let sender = state.connection_sender.take().expect("http state mutex lock");
-                // release mutex as soon as possible
-                drop(state);
+                // Validate and return error response if validation fails
+                if let Err(e) = parsed.validate() {
+                    let error_json = serde_json::json!({
+                        "error": "validation_failed",
+                        "details": e.to_string()
+                    });
+
+                    return Ok(Response::new(full(error_json.to_string())));
+                }
+
+                let sender = state
+                    .lock()
+                    .expect("http state mutex lock")
+                    .connection_sender
+                    .take()
+                    .expect("connection sender missing");
 
                 sender
                     .send(Some(parsed))
                     .map_err(|_| CaptivePortalError::HttpRoutingFailed)?;
-                *response.status_mut() = StatusCode::OK;
-                return Ok(response);
+
+                let mut empty_ok = Response::new(empty());
+                *empty_ok.status_mut() = StatusCode::OK;
+                return Ok(empty_ok);
             },
             _ => {
-                *response.status_mut() = StatusCode::NOT_FOUND;
-                return Ok(response);
+                let mut not_found = Response::new(empty());
+                *not_found.status_mut() = StatusCode::NOT_FOUND;
+                return Ok(not_found);
             },
         }
     } else if req.method() == Method::GET {
@@ -186,28 +207,28 @@ async fn http_router(
                 let state = state.lock().expect("http state mutex lock");
                 let data = serde_json::to_string(&state.connections)?;
                 drop(state);
-                response
-                    .headers_mut()
+
+                let mut r = Response::new(full(data));
+                r.headers_mut()
                     .append("content-type", HeaderValue::from_static("application/json"));
-                *response.body_mut() = Full::new(Bytes::from(data)).map_err(|never| match never {}).boxed();
-                return Ok(response);
+                return Ok(r);
             },
             "/events" => {
                 let mut state = state.lock().expect("http state mutex lock");
                 let result = sse::create_stream(&mut state.sse, src.ip());
                 let (parts, body) = result.into_parts();
-                let boxed_body = body
-                    .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "SSE error"))
-                    .boxed();
-                return Ok(Response::from_parts(parts, boxed_body));
+                return Ok(Response::from_parts(
+                    parts,
+                    body.map_err(|never| match never {}).boxed(),
+                ));
             },
             "/refresh" => {
-                *response.status_mut() = user_requests_wifi_list_refresh(state.clone()).await;
-                return Ok(response);
+                let mut empty = Response::new(empty());
+                *empty.status_mut() = user_requests_wifi_list_refresh(state.clone()).await;
+                return Ok(empty);
             },
             "/api/cap_info" => {
                 let state = state.lock().expect("http state mutex lock");
-                let protocol = if use_https { "https" } else { "http" };
                 let cap_info = CaptivePortalInfo {
                     captive: true,
                     venue_info_url: Some("https://leocommon.local/index.html".to_owned()),
@@ -217,12 +238,10 @@ async fn http_router(
                 };
                 drop(state);
 
-                let body = serde_json::to_string(&cap_info)?;
-                response
-                    .headers_mut()
+                let mut r = Response::new(full(serde_json::to_string(&cap_info)?));
+                r.headers_mut()
                     .append("content-type", HeaderValue::from_static("application/json"));
-                *response.body_mut() = Full::new(Bytes::from(body)).map_err(|never| match never {}).boxed();
-                return Ok(response);
+                return Ok(r);
             },
             _ => {
                 let file_response = file_serve::serve_file(&ui_path, req, &state)?;
@@ -233,8 +252,17 @@ async fn http_router(
         }
     }
 
-    *response.status_mut() = StatusCode::NOT_FOUND;
-    Ok(response)
+    let mut not_found = Response::new(empty());
+    *not_found.status_mut() = StatusCode::NOT_FOUND;
+    return Ok(not_found);
+}
+
+fn empty() -> BoxBody<Bytes, hyper::Error> {
+    Empty::<Bytes>::new().map_err(|never| match never {}).boxed()
+}
+
+fn full<T: Into<Bytes>>(chunk: T) -> BoxBody<Bytes, hyper::Error> {
+    Full::new(chunk.into()).map_err(|never| match never {}).boxed()
 }
 
 impl HttpServer {
@@ -361,7 +389,7 @@ impl HttpServer {
                         tokio::spawn(async move {
                             let io = TokioIo::new(stream);
                             let service = service_fn(move |req| {
-                                http_router(state.clone(), ui_path.clone(), req, remote_addr, false)
+                                http_router(state.clone(), ui_path.clone(), req, remote_addr)
                             });
 
                             if let Err(err) = Builder::new(hyper_util::rt::TokioExecutor::new())
@@ -396,7 +424,7 @@ impl HttpServer {
                                 Ok(tls_stream) => {
                                     let io = TokioIo::new(tls_stream);
                                     let service = service_fn(move |req| {
-                                        http_router(state.clone(), ui_path.clone(), req, remote_addr, true)
+                                        http_router(state.clone(), ui_path.clone(), req, remote_addr)
                                     });
 
                                     if let Err(err) = Builder::new(hyper_util::rt::TokioExecutor::new())
@@ -406,7 +434,7 @@ impl HttpServer {
                                         error!("Error serving HTTPS connection: {:?}", err);
                                     }
                                 }
-                                Err(e) => {
+                                Err(_) => {
                                     // Self-signed cert rejections are expected in captive portal, silently ignore all errors
                                 }
                             }
