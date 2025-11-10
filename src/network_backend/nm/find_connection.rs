@@ -64,7 +64,7 @@ impl NetworkBackend {
     ) -> Result<(dbus::Path<'a>, dbus::Path<'_>), CaptivePortalError> {
         use super::generated::connection_nm::Connection;
         let p = nonblock::Proxy::new(NM_BUSNAME, connection_path.clone(), Duration::from_secs(5), self.conn.clone());
-        let settings = wifi_settings::make_arguments_for_ap(ssid, credentials, Some(old_connection))?;
+        let settings = wifi_settings::make_arguments_for_sta(ssid, credentials, Some(old_connection))?;
         p.update2(settings, IN_MEMORY_ONLY, VariantMap::new()).await?;
         // Activate connection
         let p = nonblock::Proxy::new(NM_BUSNAME, NM_PATH, Duration::from_secs(5), self.conn.clone());

@@ -78,7 +78,7 @@ Network manager example output:
  'proxy': {}}
 */
 
-pub(crate) fn make_arguments_for_sta(
+pub(crate) fn make_arguments_for_ap(
     ssid: SSID,
     password: String,
     address: Option<Ipv4Addr>,
@@ -89,18 +89,26 @@ pub(crate) fn make_arguments_for_sta(
 
     let mut wireless: VariantMap = HashMap::new();
     add_val(&mut wireless, "ssid", ssid.as_bytes().to_owned());
-    add_val(&mut wireless, "powersave", 2);
+    add_val(&mut wireless, "powersave", 2_u32);
     add_str(&mut wireless, "mode", "ap");
+    add_val(&mut wireless, "channel", 6_u32);
+    add_val(&mut wireless, "channel-width", 20);
+    add_str(&mut wireless, "band", "bg");
+
     settings.insert("802-11-wireless", wireless);
 
     let mut security: VariantMap = HashMap::new();
-    if password.len() > 0 {
+    if password.len() >= 8 && password.len() < 64 {
         // Mixed mode wpa2+wpa3 is a sane default
         add_str(&mut security, "key-mgmt", "wpa-psk");
         add_str(&mut security, "psk", &password);
-    } else {
+    } else if password.len() == 0  {
         // Try to use enhanced open with opportunistic encryption (wpa3) if no passphrase is set
         add_str(&mut security, "key-mgmt", "owe");
+    } else {
+        // Password was provided but its length is invalid (1-7 characters)
+        // This would be fine for pure SAE (wpa3) but we used wpa-psk
+        return Err(CaptivePortalError::InvalidSharedKey("Length wrong!".to_string())); // Or your preferred error type
     }
 
     // Disable outdated tkip
@@ -129,7 +137,7 @@ pub(crate) fn make_arguments_for_sta(
 
     // Disable IPv6
     let mut ipv6: VariantMap = HashMap::new();
-    add_str(&mut ipv6, "method", "ignore");  // "ignore" tells NetworkManager to not configure IPv6
+    add_str(&mut ipv6, "method", "ignore");
     settings.insert("ipv6", ipv6);
 
     Ok(settings)
@@ -146,7 +154,7 @@ pub(crate) fn make_options_for_ap() -> HashMap<String, Variant<Box<dyn RefArg>>>
 }
 
 // Change the return type
-pub(crate) fn make_arguments_for_ap(
+pub(crate) fn make_arguments_for_sta(
     ssid: &SSID,
     credentials: AccessPointCredentials,
     old_connection: Option<WiFiConnectionSettings>,

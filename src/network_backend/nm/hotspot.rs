@@ -2,10 +2,9 @@
 use dbus::nonblock;
 use std::net::Ipv4Addr;
 
-use super::wifi_settings::{self, VariantMap, VariantMapNested, WifiConnectionMode};
-use super::{NetworkBackend, HOTSPOT_UUID, NM_BUSNAME, NM_PATH, NM_SETTINGS_PATH, VOLATILE_FLAG};
+use super::wifi_settings::{self, VariantMap, WifiConnectionMode};
+use super::{NetworkBackend, HOTSPOT_UUID, NM_BUSNAME, NM_PATH, NM_SETTINGS_PATH};
 use crate::dbus_tokio::SignalStream;
-use crate::network_backend::CONNECTION2_IN_MEMORY_ONLY;
 use crate::network_interface::{ActiveConnection, ConnectionState, SSID};
 use crate::CaptivePortalError;
 use dbus::message::SignalArgs;
@@ -71,69 +70,53 @@ impl NetworkBackend {
     ) -> Result<ActiveConnection, CaptivePortalError> {
         self.hotspot_remove_existing().await?;
 
-        debug!("Configuring hotspot ...");
-        let connection_path = {
-            // add connection
-            let settings =
-                wifi_settings::make_arguments_for_sta(ssid, password, address, &self.interface_name, HOTSPOT_UUID)?;
-            let p = nonblock::Proxy::new(NM_BUSNAME, NM_SETTINGS_PATH, Duration::from_secs(5), self.conn.clone());
-            use super::generated::connections::Settings;
-            let connection_path = p.add_connection2(settings, CONNECTION2_IN_MEMORY_ONLY, VariantMap::new()).await?;
-            connection_path.0
-        };
+        debug!("Configuring and activating volatile hotspot...");
 
-        info!("Starting hotspot ...");
-        let active_connection = {
-            let p = nonblock::Proxy::new(NM_BUSNAME, NM_PATH, Duration::from_secs(5), self.conn.clone());
-            use super::generated::networkmanager::NetworkManager;
-            p.activate_connection(
-                connection_path.clone(),
+        let settings =
+            wifi_settings::make_arguments_for_ap(ssid, password, address, &self.interface_name, HOTSPOT_UUID)?;
+
+        let mut options = VariantMap::new();
+        wifi_settings::add_str(&mut options, "persist", "volatile");
+        wifi_settings::add_str(&mut options, "bind-activation", "dbus-client");
+
+        let p = nonblock::Proxy::new(NM_BUSNAME, NM_PATH, Duration::from_secs(5), self.conn.clone());
+        use super::generated::networkmanager::NetworkManager;
+
+        let (connection_path, active_connection_path, _result) = p
+            .add_and_activate_connection2(
+                settings,
                 self.wifi_device_path.clone(),
                 dbus::Path::new("/")?,
+                options,
             )
-            .await?
-        };
+            .await?;
 
-        {
-            let p = nonblock::Proxy::new(NM_BUSNAME, active_connection.clone(), Duration::from_secs(5), self.conn.clone());
-            use super::generated::connection_active::ConnectionActive;
-            let state: ConnectionState = p.state().await?.into();
-            debug!("Wait for hotspot to settle ... {:?}", state);
-        }
+        info!("Hotspot activation initiated: {}", active_connection_path);
 
-        let state_after_wait = self
+        // Use the existing wait function with optimized timeout
+        let state = self
             .wait_for_active_connection_state(
                 ConnectionState::Activated,
-                active_connection.clone(),
-                std::time::Duration::from_millis(5000),
+                active_connection_path.clone(),
+                std::time::Duration::from_secs(8),
                 false,
             )
             .await?;
 
-        if state_after_wait != ConnectionState::Activated {
-            warn!("Hotspot starting failed with state {:?}", state_after_wait);
-            return Err(CaptivePortalError::HotspotFailed);
-        }
-
-        {
-            // Make connection "volatile". Can only be done on active connections.
-            use super::generated::connection_nm::Connection;
-            let p = nonblock::Proxy::new(NM_BUSNAME, connection_path.clone(), Duration::from_secs(5), self.conn.clone());
-
-            // Settings: Provide an empty array, to use the current settings.
-            if let Err(e) = p
-                .update2(VariantMapNested::new(), VOLATILE_FLAG, VariantMap::new())
-                .await
-            {
-                warn!("Failed to make hotspot volatile: {}", e);
+        match state {
+            ConnectionState::Activated => {
+                info!("Hotspot activated successfully");
+                Ok(ActiveConnection {
+                    connection_path: connection_path.into_static(),
+                    active_connection_path: active_connection_path.into_static(),
+                    state,
+                })
+            }
+            _ => {
+                warn!("Hotspot activation failed with state {:?}", state);
+                Err(CaptivePortalError::HotspotFailed)
             }
         }
-
-        Ok(ActiveConnection {
-            connection_path: connection_path.into_static(),
-            active_connection_path: active_connection.into_static(),
-            state: state_after_wait,
-        })
     }
 
     pub async fn on_hotspot_stopped(&self, path: dbus::Path<'_>) -> Result<(), CaptivePortalError> {
@@ -141,7 +124,8 @@ impl NetworkBackend {
 
         let rule = StateChanged::match_rule(None, Some(&path)).static_clone();
         let mut stream: SignalStream<StateChanged> = SignalStream::new(self.conn.clone(), rule).await?;
-        if let Some((state, _path)) = stream.next().await {
+        
+        while let Some((state, _path)) = stream.next().await {
             if ConnectionState::from(state.state) != ConnectionState::Activated {
                 return Ok(());
             }

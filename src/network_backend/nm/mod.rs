@@ -249,7 +249,7 @@ impl NetworkBackend {
         let (connection_path, active_connection) = if let Some(active_connection) = active_connection {
             active_connection
         } else {
-            let settings = wifi_settings::make_arguments_for_ap(&ssid, credentials, None)?;
+            let settings = wifi_settings::make_arguments_for_sta(&ssid, credentials, None)?;
             let options = wifi_settings::make_options_for_ap();
 
             // Create connection
